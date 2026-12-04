@@ -1,12 +1,16 @@
 import 'dart:convert';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:firebase_auth/firebase_auth.dart'; // <-- Necessário para identificar o utilizador atual
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:image_picker/image_picker.dart';
 import '../services/ai_service.dart';
+import '../theme/gym_theme.dart';
 import 'active_workout_view.dart';
-import 'ai_generation_view.dart';
+import 'exercise_catalog_view.dart';
+
+typedef ExerciseMap = Map<String, dynamic>;
 
 class WorkoutsView extends StatefulWidget {
   const WorkoutsView({super.key});
@@ -19,7 +23,7 @@ class _WorkoutsViewState extends State<WorkoutsView> {
   final List<String> _days = ['Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb', 'Dom'];
   late String _selectedDay;
 
-  Map<String, List<Map<String, dynamic>>> _workouts = {};
+  Map<String, List<ExerciseMap>> _workouts = {};
 
   @override
   void initState() {
@@ -28,101 +32,158 @@ class _WorkoutsViewState extends State<WorkoutsView> {
     _loadWorkouts();
   }
 
-  // --- CARREGAMENTO SEGURO (Isolado por UID) ---
+  String _generateExerciseId() {
+    return '${DateTime.now().microsecondsSinceEpoch}_${UniqueKey().hashCode}';
+  }
+
+  ExerciseMap _normalizeExercise(Map raw) {
+    final map = ExerciseMap.from(raw);
+    if (map['id'] == null || map['id'].toString().trim().isEmpty) {
+      map['id'] = _generateExerciseId();
+    }
+    map['name'] = map['name']?.toString() ?? '';
+    map['sets'] = map['sets']?.toString() ?? '4';
+    map['reps'] = map['reps']?.toString() ?? '10-12';
+    map['rest'] = map['rest']?.toString() ?? '60';
+    map['load'] = map['load']?.toString() ?? '0';
+    return map;
+  }
+
   Future<void> _loadWorkouts() async {
     final prefs = await SharedPreferences.getInstance();
-    
-    // Puxa o utilizador atual
     final user = FirebaseAuth.instance.currentUser;
     final uid = user?.uid ?? 'default';
-    
-    // A chave agora é única por utilizador
+
     final String? savedData = prefs.getString('gym_workouts_$uid');
 
     if (savedData != null) {
-      final Map<String, dynamic> decodedData = jsonDecode(savedData);
+      try {
+        final Map<String, dynamic> decodedData = jsonDecode(savedData);
+        final Map<String, List<ExerciseMap>> parsed = {};
+
+        for (final entry in decodedData.entries) {
+          if (entry.value is List) {
+            parsed[entry.key] = <ExerciseMap>[for (final item in (entry.value as List)) if (item is Map) _normalizeExercise(item)];
+          }
+        }
+        for (final day in _days) {
+          parsed[day] ??= [];
+        }
+
+        if (mounted) {
+          setState(() => _workouts = parsed);
+        }
+        return;
+      } catch (e) {
+        debugPrint('Erro ao carregar treinos: $e');
+      }
+    }
+
+    if (mounted) {
       setState(() {
-        _workouts = decodedData.map((key, value) =>
-            MapEntry(key, List<Map<String, dynamic>>.from(value)));
-      });
-    } else {
-      setState(() {
-        for (var day in _days) {
+        for (final day in _days) {
           _workouts[day] = [];
         }
       });
     }
   }
 
-  // --- GRAVAÇÃO SEGURA (Isolada por UID) ---
   Future<void> _saveWorkouts() async {
     final prefs = await SharedPreferences.getInstance();
-    
     final user = FirebaseAuth.instance.currentUser;
     final uid = user?.uid ?? 'default';
-    
-    // Salva na chave única do utilizador
     await prefs.setString('gym_workouts_$uid', jsonEncode(_workouts));
   }
 
-  void _addExercise() {
-    setState(() {
-      _workouts[_selectedDay] ??= [];
-      _workouts[_selectedDay]!.add({
-        'id': DateTime.now().millisecondsSinceEpoch.toString(),
-        'name': '',
-        'sets': '4',
-        'reps': '10-12',
-        'rest': '60',
-        'load': '0',
-      });
-    });
-    _saveWorkouts();
-  }
+  void _removeExerciseWithUndo(String id) {
+    final list = _workouts[_selectedDay];
+    if (list == null) return;
+    final int index = list.indexWhere((ex) => ex['id'] == id);
+    if (index == -1) return;
 
-  void _removeExercise(String id) {
+    HapticFeedback.lightImpact();
+    final ExerciseMap removed = ExerciseMap.from(list[index]);
+    final String dayKey = _selectedDay;
+
     setState(() {
-      _workouts[_selectedDay]?.removeWhere((ex) => ex['id'] == id);
+      list.removeAt(index);
     });
     _saveWorkouts();
+
+    final String label = (removed['name']?.toString().trim().isNotEmpty ?? false)
+        ? removed['name'].toString()
+        : 'Exercício';
+
+    ScaffoldMessenger.of(context).clearSnackBars();
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('"$label" removido de $dayKey.'),
+        duration: const Duration(seconds: 4),
+        action: SnackBarAction(
+          label: 'Desfazer',
+          onPressed: () {
+            if (!mounted) return;
+            setState(() {
+              _workouts[dayKey] ??= [];
+              final safeIdx = index.clamp(0, _workouts[dayKey]!.length);
+              _workouts[dayKey]!.insert(safeIdx, removed);
+            });
+            _saveWorkouts();
+          },
+        ),
+      ),
+    );
   }
 
   void _updateExercise(String id, String field, String value) {
-    final index = _workouts[_selectedDay]?.indexWhere((ex) => ex['id'] == id);
-    if (index != null && index != -1) {
-      setState(() {
-        _workouts[_selectedDay]![index][field] = value;
-      });
+    final list = _workouts[_selectedDay];
+    if (list == null) return;
+    final int index = list.indexWhere((ex) => ex['id'] == id);
+    if (index != -1) {
+      list[index][field] = value;
       _saveWorkouts();
     }
   }
 
-  // --- NOVA FUNÇÃO: LER FICHA POR FOTO/PDF ---
   Future<void> _importFromImage(BuildContext context) async {
     final ImagePicker picker = ImagePicker();
-    
-    // Abre a galeria (também pode ser alterado para ImageSource.camera se quiser direto a câmera)
     final XFile? image = await picker.pickImage(
       source: ImageSource.gallery,
       imageQuality: 80,
     );
 
-    if (image == null) return;
-    if (!context.mounted) return;
+    if (image == null || !context.mounted) return;
 
-    // Mostra um indicador de carregamento bloqueante enquanto a IA processa
+    final c = context.gym;
+
     showDialog(
       context: context,
       barrierDismissible: false,
-      builder: (context) => const Center(
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            CircularProgressIndicator(color: Color(0xFF22c55e)),
-            SizedBox(height: 16),
-            Text('A ler ficha...', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold))
-          ],
-        )
+      builder: (_) => Center(
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 24),
+          decoration: BoxDecoration(
+            color: c.surfacePrimary,
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(color: c.borderSubtle),
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              CircularProgressIndicator(color: c.accent),
+              const SizedBox(height: 16),
+              Text(
+                'Lendo ficha...',
+                style: TextStyle(
+                  color: c.textPrimary,
+                  fontSize: 15,
+                  fontWeight: FontWeight.w700,
+                  decoration: TextDecoration.none,
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
 
@@ -130,155 +191,279 @@ class _WorkoutsViewState extends State<WorkoutsView> {
       final bytes = await image.readAsBytes();
       final base64Image = base64Encode(bytes);
 
-      // Envia para o Gemini Vision
       final jsonResponse = await AiWorkoutService.analyzeWorkoutImage(base64Image);
       final data = jsonDecode(jsonResponse);
       final List<dynamic> exercisesList = data['exercises'] ?? [];
 
-      final List<Map<String, dynamic>> newExercises = exercisesList.map((ex) {
-        return {
-          'id': DateTime.now().microsecondsSinceEpoch.toString() + UniqueKey().toString(),
+      final List<ExerciseMap> newExercises = exercisesList.map((ex) {
+        return _normalizeExercise({
+          'id': _generateExerciseId(),
           'name': ex['name']?.toString() ?? 'Exercício',
           'sets': ex['sets']?.toString() ?? '4',
           'reps': ex['reps']?.toString() ?? '10-12',
           'rest': '60',
           'load': ex['load']?.toString() ?? '0',
-        };
+        });
       }).toList();
 
       if (!context.mounted) return;
-      Navigator.pop(context); // Fecha o loading
+      Navigator.pop(context);
 
-      // Insere os exercícios novos no dia atual
       setState(() {
         _workouts[_selectedDay] ??= [];
         _workouts[_selectedDay]!.addAll(newExercises);
       });
       _saveWorkouts();
-      
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Ficha importada com sucesso!'), backgroundColor: Colors.green),
-      );
 
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('${newExercises.length} exercícios importados para $_selectedDay.'),
+          backgroundColor: context.gym.accent,
+        ),
+      );
     } catch (e) {
       if (!context.mounted) return;
-      Navigator.pop(context); // Fecha o loading
+      Navigator.pop(context);
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Erro ao processar imagem: ${e.toString().replaceAll('Exception: ', '')}'), backgroundColor: Colors.red),
+        SnackBar(
+          content: Text(
+            'Não foi possível ler a imagem: ${e.toString().replaceAll('Exception: ', '')}',
+          ),
+          backgroundColor: context.gym.signalDestructive,
+        ),
       );
     }
   }
 
   void _showAddOptions(BuildContext context) {
+    HapticFeedback.selectionClick();
+    final c = context.gym;
+
     showModalBottomSheet(
-        context: context,
-        backgroundColor: const Color(0xFF1c1c1e),
-        shape: const RoundedRectangleBorder(
-            borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
-        builder: (context) {
-          return SafeArea(
-            child: Padding(
-              padding: const EdgeInsets.all(24.0),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Container(
-                      width: 40,
-                      height: 4,
-                      decoration: BoxDecoration(
-                          color: Colors.white24,
-                          borderRadius: BorderRadius.circular(2))),
-                  const SizedBox(height: 24),
-                  ListTile(
-                    leading: const Icon(LucideIcons.penTool, color: Colors.white),
-                    title: const Text('Adicionar Manualmente',
-                        style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
-                    onTap: () {
-                      Navigator.pop(context);
-                      _addExercise();
-                    },
+      context: context,
+      backgroundColor: c.surfacePrimary,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (sheetContext) {
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 12, 20, 20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Center(
+                  child: Container(
+                    width: 38,
+                    height: 4,
+                    decoration: BoxDecoration(
+                      color: c.textSecondary.withOpacity(0.35),
+                      borderRadius: BorderRadius.circular(2),
+                    ),
                   ),
-                  ListTile(
-                    leading: const Icon(LucideIcons.camera, color: Colors.blueAccent),
-                    title: const Text('Ler Ficha (Foto/Print)',
-                        style: TextStyle(color: Colors.blueAccent, fontWeight: FontWeight.bold)),
-                    onTap: () {
-                      Navigator.pop(context);
-                      _importFromImage(context);
-                    },
+                ),
+                const SizedBox(height: 18),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  child: Text(
+                    'Adicionar em $_selectedDay',
+                    style: TextStyle(
+                      color: c.textPrimary,
+                      fontSize: 18,
+                      fontWeight: FontWeight.w800,
+                    ),
                   ),
-                  ListTile(
-                    leading: const Icon(LucideIcons.sparkles, color: Color(0xFF22c55e)),
-                    title: const Text('Gerar Dia com IA',
-                        style: TextStyle(color: Color(0xFF22c55e), fontWeight: FontWeight.bold)),
-                    onTap: () {
-                      Navigator.pop(context);
-                      _showAiWorkoutDialog(context);
-                    },
-                  ),
-                ],
-              ),
+                ),
+                const SizedBox(height: 10),
+                _buildOptionTile(
+                  c,
+                  icon: LucideIcons.pencil,
+                  iconColor: c.textPrimary,
+                  title: 'Escolher do catálogo',
+                  subtitle: 'Navegar por grupo muscular com demonstração',
+                  onTap: () async {
+                    Navigator.pop(sheetContext);
+
+                    final dynamic selectedList = await Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => ExerciseCatalogView(initialDay: _selectedDay),
+                      ),
+                    );
+
+                    if (selectedList is List && selectedList.isNotEmpty) {
+                      setState(() {
+                        _workouts[_selectedDay] ??= [];
+                        for (final item in selectedList) {
+                          if (item is Map) {
+                            _workouts[_selectedDay]!.add(_normalizeExercise(item));
+                          }
+                        }
+                      });
+                      _saveWorkouts();
+                    }
+                  },
+                ),
+                _buildOptionTile(
+                  c,
+                  icon: LucideIcons.camera,
+                  iconColor: Colors.blueAccent,
+                  title: 'Ler ficha por foto ou print',
+                  subtitle: 'Extrair exercícios automaticamente da imagem',
+                  onTap: () {
+                    Navigator.pop(sheetContext);
+                    _importFromImage(context);
+                  },
+                ),
+                _buildOptionTile(
+                  c,
+                  icon: LucideIcons.sparkles,
+                  iconColor: c.accent,
+                  title: 'Gerar dia com IA',
+                  subtitle: 'Montar treino para o músculo desejado',
+                  onTap: () {
+                    Navigator.pop(sheetContext);
+                    _showAiWorkoutDialog(context);
+                  },
+                ),
+              ],
             ),
-          );
-        });
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildOptionTile(
+    GymColors c, {
+    required IconData icon,
+    required Color iconColor,
+    required String title,
+    required String subtitle,
+    required VoidCallback onTap,
+  }) {
+    return ListTile(
+      contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+      leading: Container(
+        width: 44,
+        height: 44,
+        decoration: BoxDecoration(
+          color: c.surfaceElevated,
+          borderRadius: BorderRadius.circular(12),
+        ),
+        child: Icon(icon, color: iconColor, size: 20),
+      ),
+      title: Text(
+        title,
+        style: TextStyle(
+          color: c.textPrimary,
+          fontSize: 15,
+          fontWeight: FontWeight.w700,
+        ),
+      ),
+      subtitle: Text(
+        subtitle,
+        style: TextStyle(color: c.textSecondary, fontSize: 13),
+      ),
+      onTap: onTap,
+    );
   }
 
   Future<void> _showAiWorkoutDialog(BuildContext context) async {
-    TextEditingController muscleController = TextEditingController();
+    final c = context.gym;
+    final TextEditingController muscleController = TextEditingController();
     bool isLoading = false;
 
     await showDialog(
       context: context,
       barrierDismissible: false,
-      builder: (context) {
+      builder: (dialogContext) {
         return StatefulBuilder(
           builder: (context, setStateDialog) {
             return AlertDialog(
-              backgroundColor: const Color(0xFF1c1c1e),
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+              backgroundColor: c.surfacePrimary,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(24),
+                side: BorderSide(color: c.borderSubtle),
+              ),
               title: Row(
                 children: [
-                  const Icon(LucideIcons.bot, color: Color(0xFF22c55e)),
-                  const SizedBox(width: 12),
-                  Text('Preencher $_selectedDay',
-                      style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 18)),
+                  Icon(LucideIcons.bot, color: c.accent, size: 22),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      'Gerar treino para $_selectedDay',
+                      style: TextStyle(
+                        color: c.textPrimary,
+                        fontWeight: FontWeight.w800,
+                        fontSize: 18,
+                      ),
+                    ),
+                  ),
                 ],
               ),
               content: isLoading
-                  ? const SizedBox(
-                      height: 100,
+                  ? SizedBox(
+                      height: 96,
                       child: Center(
                         child: Column(
                           mainAxisAlignment: MainAxisAlignment.center,
                           children: [
-                            CircularProgressIndicator(color: Color(0xFF22c55e)),
-                            SizedBox(height: 16),
-                            Text('A gerar série ideal...',
-                                style: TextStyle(color: Colors.grey, fontSize: 12)),
+                            CircularProgressIndicator(color: c.accent),
+                            const SizedBox(height: 14),
+                            Text(
+                              'Montando treino ideal...',
+                              style: TextStyle(color: c.textSecondary, fontSize: 13),
+                            ),
                           ],
                         ),
                       ),
                     )
                   : TextField(
                       controller: muscleController,
-                      style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+                      autofocus: true,
+                      style: TextStyle(
+                        color: c.textPrimary,
+                        fontSize: 15,
+                        fontWeight: FontWeight.w600,
+                      ),
                       decoration: InputDecoration(
-                        hintText: 'Ex: Costas e Bíceps',
-                        hintStyle: const TextStyle(color: Colors.white30),
+                        hintText: 'Ex.: Costas e bíceps',
+                        hintStyle: TextStyle(color: c.textSecondary),
                         filled: true,
-                        fillColor: const Color(0xFF0a0a0a),
+                        fillColor: c.bgCanvas,
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 14,
+                        ),
                         border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(12),
-                            borderSide: BorderSide.none),
+                          borderRadius: BorderRadius.circular(14),
+                          borderSide: BorderSide(color: c.borderSubtle),
+                        ),
+                        enabledBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(14),
+                          borderSide: BorderSide(color: c.borderSubtle),
+                        ),
+                        focusedBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(14),
+                          borderSide: BorderSide(color: c.accent, width: 1.5),
+                        ),
                       ),
                     ),
               actions: isLoading
                   ? []
                   : [
                       TextButton(
-                        onPressed: () => Navigator.pop(context),
-                        child: const Text('Cancelar',
-                            style: TextStyle(color: Colors.grey, fontWeight: FontWeight.bold)),
+                        onPressed: () => Navigator.pop(dialogContext),
+                        child: Text(
+                          'Cancelar',
+                          style: TextStyle(
+                            color: c.textSecondary,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
                       ),
                       ElevatedButton(
                         onPressed: () async {
@@ -286,29 +471,25 @@ class _WorkoutsViewState extends State<WorkoutsView> {
                           setStateDialog(() => isLoading = true);
 
                           try {
-                            // 1. Recebe a String do serviço de IA
-                            final jsonResponse = await AiWorkoutService.generateWorkout(muscleController.text);
-                            
-                            // 2. Descodifica a String para JSON
+                            final jsonResponse = await AiWorkoutService.generateWorkout(
+                              muscleController.text.trim(),
+                            );
                             final data = jsonDecode(jsonResponse);
-                            
-                            // 3. Extrai a lista em segurança
                             final List<dynamic> exercisesList = data['exercises'] ?? [];
 
-                            // 4. Mapeia os exercícios agora que é uma lista válida
-                            final List<Map<String, dynamic>> newExercises = exercisesList.map((ex) {
-                              return {
-                                'id': DateTime.now().microsecondsSinceEpoch.toString() + UniqueKey().toString(),
+                            final List<ExerciseMap> newExercises = exercisesList.map((ex) {
+                              return _normalizeExercise({
+                                'id': _generateExerciseId(),
                                 'name': ex['name']?.toString() ?? 'Exercício',
                                 'sets': ex['sets']?.toString() ?? '4',
                                 'reps': ex['reps']?.toString() ?? '10-12',
                                 'rest': '60',
                                 'load': ex['load']?.toString() ?? '0',
-                              };
+                              });
                             }).toList();
 
-                            if (!context.mounted) return;
-                            Navigator.pop(context);
+                            if (!dialogContext.mounted) return;
+                            Navigator.pop(dialogContext);
 
                             setState(() {
                               _workouts[_selectedDay] ??= [];
@@ -317,19 +498,30 @@ class _WorkoutsViewState extends State<WorkoutsView> {
                             _saveWorkouts();
                           } catch (e) {
                             setStateDialog(() => isLoading = false);
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(
-                                  content: Text(e.toString().replaceAll('Exception: ', '')),
-                                  backgroundColor: Colors.red),
-                            );
+                            if (context.mounted) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(
+                                  content: Text(
+                                    e.toString().replaceAll('Exception: ', ''),
+                                  ),
+                                  backgroundColor: c.signalDestructive,
+                                ),
+                              );
+                            }
                           }
                         },
                         style: ElevatedButton.styleFrom(
-                          backgroundColor: const Color(0xFF22c55e),
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                          backgroundColor: c.accent,
+                          foregroundColor: c.onAccent,
+                          elevation: 0,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12),
+                          ),
                         ),
-                        child: const Text('Gerar',
-                            style: TextStyle(color: Colors.black, fontWeight: FontWeight.w900)),
+                        child: const Text(
+                          'Gerar',
+                          style: TextStyle(fontWeight: FontWeight.w800),
+                        ),
                       ),
                     ],
             );
@@ -341,231 +533,503 @@ class _WorkoutsViewState extends State<WorkoutsView> {
 
   @override
   Widget build(BuildContext context) {
+    final c = context.gym;
     final currentExercises = _workouts[_selectedDay] ?? [];
 
-    return SafeArea(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(24, 40, 24, 16),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+    return Scaffold(
+      backgroundColor: c.bgCanvas,
+      body: SafeArea(
+        bottom: false,
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final bool isWide = constraints.maxWidth >= 720;
+            final double horizontalPad = isWide ? 32 : 20;
+
+            return Column(
               children: [
-                const Text('Os seus Treinos',
-                    style: TextStyle(
-                        color: Colors.white,
-                        fontSize: 32,
-                        fontWeight: FontWeight.w900,
-                        letterSpacing: -1)),
-                IconButton(
-                  onPressed: () => _showAddOptions(context),
-                  style: IconButton.styleFrom(
-                    backgroundColor: const Color(0xFF14281d),
-                    side: BorderSide(color: const Color(0xFF22c55e).withOpacity(0.3)),
-                  ),
-                  icon: const Icon(LucideIcons.plus, color: Color(0xFF22c55e)),
-                )
-              ],
-            ),
-          ),
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.symmetric(horizontal: 24),
-            child: Row(
-              children: _days.map((day) {
-                bool isSelected = _selectedDay == day;
-                return Padding(
-                  padding: const EdgeInsets.only(right: 12),
-                  child: GestureDetector(
-                    onTap: () => setState(() => _selectedDay = day),
-                    child: AnimatedContainer(
-                      duration: const Duration(milliseconds: 200),
-                      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-                      decoration: BoxDecoration(
-                        color: isSelected ? const Color(0xFF22c55e) : const Color(0xFF1c1c1e),
-                        borderRadius: BorderRadius.circular(20),
-                        border: Border.all(
-                            color: isSelected
-                                ? const Color(0xFF22c55e)
-                                : Colors.white.withOpacity(0.05)),
-                      ),
-                      child: Text(day,
-                          style: TextStyle(
-                              color: isSelected ? Colors.black : Colors.grey,
-                              fontWeight: FontWeight.bold,
-                              fontSize: 14)),
-                    ),
-                  ),
-                );
-              }).toList(),
-            ),
-          ),
-          const SizedBox(height: 24),
-          Expanded(
-            child: currentExercises.isEmpty
-                ? Center(
+                // --- CABEÇALHO + SELETOR DE DIAS ---
+                Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 820),
                     child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Icon(LucideIcons.dumbbell, size: 48, color: Colors.grey.withOpacity(0.3)),
-                        const SizedBox(height: 16),
-                        const Text('Dia de descanso?',
-                            style: TextStyle(
-                                color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
-                        const SizedBox(height: 8),
-                        const Text('Nenhum exercício planejado para hoje.',
-                            style: TextStyle(color: Colors.grey, fontSize: 14)),
-                      ],
-                    ),
-                  )
-                : Column(
-                    children: [
-                      Expanded(
-                        child: ListView.builder(
-                          padding: const EdgeInsets.fromLTRB(24, 0, 24, 24),
-                          itemCount: currentExercises.length,
-                          itemBuilder: (context, index) {
-                            final ex = currentExercises[index];
-                            return Container(
-                              margin: const EdgeInsets.only(bottom: 16),
-                              padding: const EdgeInsets.all(20),
-                              decoration: BoxDecoration(
-                                color: const Color(0xFF1c1c1e),
-                                borderRadius: BorderRadius.circular(24),
-                                border: Border.all(color: Colors.white.withOpacity(0.05)),
-                              ),
-                              child: Column(
+                        Padding(
+                          padding: EdgeInsets.fromLTRB(
+                            horizontalPad,
+                            20,
+                            horizontalPad,
+                            16,
+                          ),
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
-                                  Row(
-                                    children: [
-                                      Container(
-                                        width: 32,
-                                        height: 32,
-                                        alignment: Alignment.center,
-                                        decoration: BoxDecoration(
-                                            color: const Color(0xFF0a0a0a),
-                                            borderRadius: BorderRadius.circular(8)),
-                                        child: Text('${index + 1}',
-                                            style: const TextStyle(
-                                                color: Color(0xFF22c55e),
-                                                fontWeight: FontWeight.bold)),
-                                      ),
-                                      const SizedBox(width: 12),
-                                      Expanded(
-                                        child: TextFormField(
-                                          initialValue: ex['name'],
-                                          style: const TextStyle(
-                                              color: Colors.white,
-                                              fontSize: 16,
-                                              fontWeight: FontWeight.bold),
-                                          decoration: const InputDecoration(
-                                              hintText: 'Nome do Exercício',
-                                              hintStyle: TextStyle(color: Colors.grey),
-                                              border: InputBorder.none,
-                                              isDense: true,
-                                              contentPadding: EdgeInsets.zero),
-                                          onChanged: (val) =>
-                                              _updateExercise(ex['id'], 'name', val),
-                                        ),
-                                      ),
-                                      IconButton(
-                                        onPressed: () => _removeExercise(ex['id']),
-                                        icon: const Icon(LucideIcons.trash2,
-                                            color: Colors.redAccent, size: 20),
-                                        padding: EdgeInsets.zero,
-                                        constraints: const BoxConstraints(),
-                                      )
-                                    ],
+                                  Text(
+                                    'Seus treinos',
+                                    style: TextStyle(
+                                      color: c.textPrimary,
+                                      fontSize: 28,
+                                      fontWeight: FontWeight.w800,
+                                      letterSpacing: -0.7,
+                                    ),
                                   ),
-                                  const SizedBox(height: 16),
-                                  Row(
-                                    children: [
-                                      _buildEditableMetric('SÉRIES', ex['sets'].toString(),
-                                          (val) => _updateExercise(ex['id'], 'sets', val)),
-                                      _buildEditableMetric('REPS', ex['reps'].toString(),
-                                          (val) => _updateExercise(ex['id'], 'reps', val)),
-                                      _buildEditableMetric('PAUSA(s)', ex['rest'].toString(),
-                                          (val) => _updateExercise(ex['id'], 'rest', val)),
-                                      _buildEditableMetric('CARGA(kg)', ex['load'].toString(),
-                                          (val) => _updateExercise(ex['id'], 'load', val)),
-                                    ],
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    currentExercises.isEmpty
+                                        ? '$_selectedDay • Sem exercícios planejados'
+                                        : '$_selectedDay • ${currentExercises.length} ${currentExercises.length == 1 ? "exercício" : "exercícios"}',
+                                    style: TextStyle(
+                                      color: c.textSecondary,
+                                      fontSize: 14,
+                                      fontWeight: FontWeight.w500,
+                                    ),
                                   ),
                                 ],
                               ),
-                            );
-                          },
+                              Semantics(
+                                button: true,
+                                label: 'Adicionar exercício em $_selectedDay',
+                                child: SizedBox(
+                                  width: 44,
+                                  height: 44,
+                                  child: IconButton(
+                                    tooltip: 'Adicionar exercício',
+                                    onPressed: () => _showAddOptions(context),
+                                    style: IconButton.styleFrom(
+                                      backgroundColor: c.accentSoft,
+                                      shape: RoundedRectangleBorder(
+                                        borderRadius: BorderRadius.circular(14),
+                                        side: BorderSide(
+                                          color: c.accent.withOpacity(0.35),
+                                        ),
+                                      ),
+                                    ),
+                                    icon: Icon(LucideIcons.plus, color: c.accent, size: 22),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
-                      ),
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(24, 0, 24, 24),
-                        child: SizedBox(
-                          width: double.infinity,
-                          height: 64,
-                          child: ElevatedButton.icon(
-                            onPressed: () {
-                              Navigator.push(
-                                context,
-                                MaterialPageRoute(
-                                  builder: (context) => ActiveWorkoutView(
-                                    day: _selectedDay,
-                                    exercises: currentExercises,
+
+                        // Abas dos dias da semana
+                        SingleChildScrollView(
+                          scrollDirection: Axis.horizontal,
+                          padding: EdgeInsets.symmetric(horizontal: horizontalPad),
+                          child: Row(
+                            children: _days.map((day) {
+                              final bool isSelected = _selectedDay == day;
+                              final bool hasExercises =
+                                  (_workouts[day]?.isNotEmpty ?? false);
+
+                              return Padding(
+                                padding: const EdgeInsets.only(right: 8),
+                                child: Semantics(
+                                  button: true,
+                                  selected: isSelected,
+                                  label: 'Treino de $day',
+                                  child: InkWell(
+                                    borderRadius: BorderRadius.circular(14),
+                                    onTap: () {
+                                      HapticFeedback.selectionClick();
+                                      setState(() => _selectedDay = day);
+                                    },
+                                    child: AnimatedContainer(
+                                      duration: const Duration(milliseconds: 160),
+                                      height: 44,
+                                      padding: const EdgeInsets.symmetric(horizontal: 18),
+                                      alignment: Alignment.center,
+                                      decoration: BoxDecoration(
+                                        color: isSelected
+                                            ? c.accent
+                                            : c.surfacePrimary,
+                                        borderRadius: BorderRadius.circular(14),
+                                        border: Border.all(
+                                          color: isSelected
+                                              ? c.accent
+                                              : c.borderSubtle,
+                                        ),
+                                      ),
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Text(
+                                            day,
+                                            style: TextStyle(
+                                              color: isSelected
+                                                  ? c.onAccent
+                                                  : c.textPrimary,
+                                              fontWeight: isSelected
+                                                  ? FontWeight.w800
+                                                  : FontWeight.w600,
+                                              fontSize: 14,
+                                            ),
+                                          ),
+                                          if (hasExercises && !isSelected) ...[
+                                            const SizedBox(width: 6),
+                                            Container(
+                                              width: 6,
+                                              height: 6,
+                                              decoration: BoxDecoration(
+                                                color: c.accent,
+                                                shape: BoxShape.circle,
+                                              ),
+                                            ),
+                                          ],
+                                        ],
+                                      ),
+                                    ),
                                   ),
                                 ),
                               );
-                            },
-                            icon: const Icon(LucideIcons.play, color: Colors.black, size: 24),
-                            label: const Text('INICIAR TREINO',
-                                style: TextStyle(
-                                    color: Colors.black,
-                                    fontSize: 18,
-                                    fontWeight: FontWeight.w900,
-                                    letterSpacing: 1)),
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: const Color(0xFF22c55e),
-                              shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(20)),
-                              elevation: 8,
-                              shadowColor: const Color(0xFF22c55e).withOpacity(0.5),
-                            ),
+                            }).toList(),
                           ),
                         ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
-          ),
-        ],
+                ),
+
+                const SizedBox(height: 18),
+
+                // --- CONTEÚDO PRINCIPAL ---
+                Expanded(
+                  child: currentExercises.isEmpty
+                      ? Center(
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 32),
+                            child: Column(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                Container(
+                                  width: 64,
+                                  height: 64,
+                                  decoration: BoxDecoration(
+                                    color: c.surfacePrimary,
+                                    shape: BoxShape.circle,
+                                    border: Border.all(color: c.borderSubtle),
+                                  ),
+                                  child: Icon(
+                                    LucideIcons.dumbbell,
+                                    size: 28,
+                                    color: c.textSecondary,
+                                  ),
+                                ),
+                                const SizedBox(height: 16),
+                                Text(
+                                  'Dia de descanso?',
+                                  style: TextStyle(
+                                    color: c.textPrimary,
+                                    fontSize: 18,
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
+                                const SizedBox(height: 6),
+                                Text(
+                                  'Nenhum exercício planejado para $_selectedDay.',
+                                  textAlign: TextAlign.center,
+                                  style: TextStyle(
+                                    color: c.textSecondary,
+                                    fontSize: 14,
+                                  ),
+                                ),
+                                const SizedBox(height: 20),
+                                SizedBox(
+                                  height: 48,
+                                  child: ElevatedButton.icon(
+                                    onPressed: () => _showAddOptions(context),
+                                    icon: Icon(LucideIcons.plus,
+                                        color: c.onAccent, size: 18),
+                                    label: Text(
+                                      'Adicionar exercícios',
+                                      style: TextStyle(
+                                        color: c.onAccent,
+                                        fontSize: 15,
+                                        fontWeight: FontWeight.w800,
+                                      ),
+                                    ),
+                                    style: ElevatedButton.styleFrom(
+                                      backgroundColor: c.accent,
+                                      elevation: 0,
+                                      padding: const EdgeInsets.symmetric(
+                                          horizontal: 20),
+                                      shape: RoundedRectangleBorder(
+                                        borderRadius: BorderRadius.circular(14),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        )
+                      : Column(
+                          children: [
+                            Expanded(
+                              child: Center(
+                                child: ConstrainedBox(
+                                  constraints: const BoxConstraints(maxWidth: 820),
+                                  child: ListView.builder(
+                                    padding: EdgeInsets.fromLTRB(
+                                      horizontalPad,
+                                      0,
+                                      horizontalPad,
+                                      20,
+                                    ),
+                                    itemCount: currentExercises.length,
+                                    itemBuilder: (context, index) {
+                                      final ex = currentExercises[index];
+                                      final String exId = ex['id'].toString();
+
+                                      return Container(
+                                        key: ValueKey('card_${_selectedDay}_$exId'),
+                                        margin: const EdgeInsets.only(bottom: 14),
+                                        padding: const EdgeInsets.all(16),
+                                        decoration: BoxDecoration(
+                                          color: c.surfacePrimary,
+                                          borderRadius: BorderRadius.circular(20),
+                                          border: Border.all(color: c.borderSubtle),
+                                        ),
+                                        child: Column(
+                                          children: [
+                                            Row(
+                                              children: [
+                                                Container(
+                                                  width: 32,
+                                                  height: 32,
+                                                  alignment: Alignment.center,
+                                                  decoration: BoxDecoration(
+                                                    color: c.accentSoft,
+                                                    borderRadius:
+                                                        BorderRadius.circular(10),
+                                                  ),
+                                                  child: Text(
+                                                    '${index + 1}',
+                                                    style: GymTheme.tabular(
+                                                      TextStyle(
+                                                        color: c.accent,
+                                                        fontSize: 14,
+                                                        fontWeight: FontWeight.w800,
+                                                      ),
+                                                    ),
+                                                  ),
+                                                ),
+                                                const SizedBox(width: 12),
+                                                Expanded(
+                                                  child: TextFormField(
+                                                    key: ValueKey(
+                                                        'name_${_selectedDay}_$exId'),
+                                                    initialValue:
+                                                        ex['name']?.toString() ?? '',
+                                                    style: TextStyle(
+                                                      color: c.textPrimary,
+                                                      fontSize: 16,
+                                                      fontWeight: FontWeight.w700,
+                                                    ),
+                                                    decoration: InputDecoration(
+                                                      hintText: 'Nome do exercício',
+                                                      hintStyle: TextStyle(
+                                                          color: c.textSecondary),
+                                                      border: InputBorder.none,
+                                                      isDense: true,
+                                                      contentPadding:
+                                                          const EdgeInsets.symmetric(
+                                                              vertical: 6),
+                                                    ),
+                                                    onChanged: (val) =>
+                                                        _updateExercise(
+                                                            exId, 'name', val),
+                                                  ),
+                                                ),
+                                                SizedBox(
+                                                  width: 44,
+                                                  height: 44,
+                                                  child: IconButton(
+                                                    tooltip: 'Remover exercício',
+                                                    onPressed: () =>
+                                                        _removeExerciseWithUndo(exId),
+                                                    icon: Icon(
+                                                      LucideIcons.trash2,
+                                                      color: c.signalDestructive,
+                                                      size: 20,
+                                                    ),
+                                                  ),
+                                                ),
+                                              ],
+                                            ),
+                                            const SizedBox(height: 12),
+                                            Row(
+                                              children: [
+                                                _buildEditableMetric(
+                                                  c,
+                                                  fieldKey:
+                                                      'sets_${_selectedDay}_$exId',
+                                                  label: 'Séries',
+                                                  initialValue:
+                                                      ex['sets'].toString(),
+                                                  onChanged: (val) =>
+                                                      _updateExercise(
+                                                          exId, 'sets', val),
+                                                ),
+                                                const SizedBox(width: 8),
+                                                _buildEditableMetric(
+                                                  c,
+                                                  fieldKey:
+                                                      'reps_${_selectedDay}_$exId',
+                                                  label: 'Reps',
+                                                  initialValue:
+                                                      ex['reps'].toString(),
+                                                  onChanged: (val) =>
+                                                      _updateExercise(
+                                                          exId, 'reps', val),
+                                                ),
+                                                const SizedBox(width: 8),
+                                                _buildEditableMetric(
+                                                  c,
+                                                  fieldKey:
+                                                      'rest_${_selectedDay}_$exId',
+                                                  label: 'Pausa (s)',
+                                                  initialValue:
+                                                      ex['rest'].toString(),
+                                                  onChanged: (val) =>
+                                                      _updateExercise(
+                                                          exId, 'rest', val),
+                                                ),
+                                                const SizedBox(width: 8),
+                                                _buildEditableMetric(
+                                                  c,
+                                                  fieldKey:
+                                                      'load_${_selectedDay}_$exId',
+                                                  label: 'Carga (kg)',
+                                                  initialValue:
+                                                      ex['load'].toString(),
+                                                  onChanged: (val) =>
+                                                      _updateExercise(
+                                                          exId, 'load', val),
+                                                ),
+                                              ],
+                                            ),
+                                          ],
+                                        ),
+                                      );
+                                    },
+                                  ),
+                                ),
+                              ),
+                            ),
+
+                            // Barra de ação flutuante translúcida
+                            GymGlassBar(
+                              padding: EdgeInsets.fromLTRB(
+                                horizontalPad,
+                                12,
+                                horizontalPad,
+                                16,
+                              ),
+                              child: Center(
+                                child: ConstrainedBox(
+                                  constraints: const BoxConstraints(maxWidth: 820),
+                                  child: SizedBox(
+                                    width: double.infinity,
+                                    height: 52,
+                                    child: ElevatedButton.icon(
+                                      onPressed: () {
+                                        HapticFeedback.mediumImpact();
+                                        Navigator.push(
+                                          context,
+                                          MaterialPageRoute(
+                                            builder: (context) => ActiveWorkoutView(
+                                              day: _selectedDay,
+                                              exercises: currentExercises,
+                                            ),
+                                          ),
+                                        );
+                                      },
+                                      icon: Icon(LucideIcons.play,
+                                          color: c.onAccent, size: 20),
+                                      label: Text(
+                                        'Iniciar treino de $_selectedDay',
+                                        style: TextStyle(
+                                          color: c.onAccent,
+                                          fontSize: 16,
+                                          fontWeight: FontWeight.w800,
+                                        ),
+                                      ),
+                                      style: ElevatedButton.styleFrom(
+                                        backgroundColor: c.accent,
+                                        elevation: 0,
+                                        shape: RoundedRectangleBorder(
+                                          borderRadius: BorderRadius.circular(14),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                ),
+              ],
+            );
+          },
+        ),
       ),
     );
   }
 
   Widget _buildEditableMetric(
-      String label, String initialValue, Function(String) onChanged) {
+    GymColors c, {
+    required String fieldKey,
+    required String label,
+    required String initialValue,
+    required ValueChanged<String> onChanged,
+  }) {
     return Expanded(
       child: Column(
         children: [
           Container(
-            margin: const EdgeInsets.symmetric(horizontal: 4),
-            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+            height: 42,
+            alignment: Alignment.center,
             decoration: BoxDecoration(
-                color: const Color(0xFF0a0a0a), borderRadius: BorderRadius.circular(8)),
+              color: c.bgCanvas,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: c.borderSubtle),
+            ),
             child: TextFormField(
+              key: ValueKey(fieldKey),
               initialValue: initialValue,
               textAlign: TextAlign.center,
               keyboardType: TextInputType.text,
-              style: const TextStyle(
-                  color: Colors.white, fontWeight: FontWeight.bold, fontSize: 14),
+              style: GymTheme.tabular(
+                TextStyle(
+                  color: c.textPrimary,
+                  fontWeight: FontWeight.w700,
+                  fontSize: 15,
+                ),
+              ),
               decoration: const InputDecoration(
-                  border: InputBorder.none,
-                  isDense: true,
-                  contentPadding: EdgeInsets.symmetric(vertical: 4)),
+                border: InputBorder.none,
+                isDense: true,
+                contentPadding: EdgeInsets.symmetric(vertical: 8, horizontal: 4),
+              ),
               onChanged: onChanged,
             ),
           ),
-          const SizedBox(height: 4),
-          Text(label,
-              style: const TextStyle(
-                  color: Colors.grey, fontSize: 9, fontWeight: FontWeight.bold)),
+          const SizedBox(height: 5),
+          Text(
+            label,
+            style: TextStyle(
+              color: c.textSecondary,
+              fontSize: 11,
+              fontWeight: FontWeight.w600,
+            ),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
         ],
       ),
     );

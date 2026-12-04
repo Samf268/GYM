@@ -100,7 +100,7 @@ class HealthService {
     }
   }
 
-  /// Busca o total de passos do dia atual para exibir na HomeView
+  /// Busca o total de passos do dia sem somar aplicativos duplicados
   static Future<int> getTodaySteps() async {
     if (kIsWeb) return 0;
 
@@ -108,12 +108,72 @@ class HealthService {
       await _health.configure();
       final now = DateTime.now();
       final midnight = DateTime(now.year, now.month, now.day);
-      
-      int? steps = await _health.getTotalStepsInInterval(midnight, now);
-      return steps ?? 0;
+
+      // Busca os registos detalhados de passos de hoje
+      List<HealthDataPoint> points = await _health.getHealthDataFromTypes(
+        types: [HealthDataType.STEPS],
+        startTime: midnight,
+        endTime: now,
+      );
+
+      if (points.isEmpty) {
+        int? fallbackSteps = await _health.getTotalStepsInInterval(midnight, now);
+        return fallbackSteps ?? 0;
+      }
+
+      // Remove registos idênticos duplicados
+      points = _health.removeDuplicates(points);
+
+      // Agrupa o total de passos por aplicativo de origem (para não somar Fitbit + Google Fit + Samsung Health)
+      final Map<String, int> stepsBySource = {};
+
+      for (final p in points) {
+        final String source = (p.sourceName.isNotEmpty ? p.sourceName : p.sourceId).toLowerCase();
+        int val = 0;
+
+        if (p.value is NumericHealthValue) {
+          val = (p.value as NumericHealthValue).numericValue.round();
+        } else {
+          val = int.tryParse(p.value.toString()) ?? 0;
+        }
+
+        stepsBySource[source] = (stepsBySource[source] ?? 0) + val;
+      }
+
+      debugPrint('Passos por fonte no Health Connect: $stepsBySource');
+
+      // 1ª Prioridade: Se o Fitbit tiver enviado passos hoje, usa exatamente o valor do Fitbit
+      for (final entry in stepsBySource.entries) {
+        if (entry.key.contains('fitbit')) {
+          return entry.value;
+        }
+      }
+
+      // 2ª Prioridade: Google Fit
+      for (final entry in stepsBySource.entries) {
+        if (entry.key.contains('fitness') || entry.key.contains('google')) {
+          return entry.value;
+        }
+      }
+
+      // 3ª Prioridade: Samsung Health
+      for (final entry in stepsBySource.entries) {
+        if (entry.key.contains('shealth') || entry.key.contains('samsung')) {
+          return entry.value;
+        }
+      }
+
+      // Caso seja outra fonte única, retorna a primeira sem somar fontes diferentes
+      return stepsBySource.values.first;
     } catch (e) {
-      debugPrint('Erro ao ler passos: $e');
-      return 0;
+      debugPrint('Erro ao ler passos filtrados: $e');
+      try {
+        final now = DateTime.now();
+        final midnight = DateTime(now.year, now.month, now.day);
+        return await _health.getTotalStepsInInterval(midnight, now) ?? 0;
+      } catch (_) {
+        return 0;
+      }
     }
   }
 }
