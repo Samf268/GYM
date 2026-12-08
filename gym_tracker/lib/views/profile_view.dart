@@ -37,7 +37,7 @@ class _ProfileViewState extends State<ProfileView> {
     'Condicionamento',
   ];
 
-  static const List> _appFeatures = [
+  static const List<Map<String, String>> _appFeatures = [
     {
       'title': 'Treino ativo com persistência e proteção',
       'desc':
@@ -70,7 +70,7 @@ class _ProfileViewState extends State<ProfileView> {
     },
   ];
 
-  static const List> _changelog = [
+  static const List<Map<String, dynamic>> _changelog = [
     {
       'version': 'v1.2.0',
       'tag': 'Atual',
