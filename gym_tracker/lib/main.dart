@@ -4,6 +4,7 @@ import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'theme/gym_theme.dart';
+import 'services/update_service.dart';
 
 import 'views/home_view.dart';
 import 'views/workouts_view.dart';
@@ -14,6 +15,7 @@ import 'firebase_options.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
   await Firebase.initializeApp(
     options: DefaultFirebaseOptions.currentPlatform,
   );
@@ -92,6 +94,18 @@ class _MainNavigatorState extends State<MainNavigator> {
     ProfileView(),
   ];
 
+  @override
+  void initState() {
+    super.initState();
+    _checkOtaSilently();
+  }
+
+  Future<void> _checkOtaSilently() async {
+    final info = await AppUpdateService.checkForUpdate();
+    if (!mounted || info == null || !info.hasUpdate) return;
+    await AppUpdateService.showUpdateDialog(context, info);
+  }
+
   void _onTabSelected(int index) {
     if (_currentIndex != index) {
       HapticFeedback.selectionClick();
@@ -103,15 +117,18 @@ class _MainNavigatorState extends State<MainNavigator> {
   Widget build(BuildContext context) {
     final c = context.gym;
     final bool reduceMotion = MediaQuery.disableAnimationsOf(context);
+
     final SystemUiOverlayStyle overlayStyle = c.isDark
         ? SystemUiOverlayStyle.light.copyWith(
             statusBarColor: Colors.transparent,
-            systemNavigationBarColor: c.bgCanvas,
+            systemNavigationBarColor: Colors.transparent,
+            systemNavigationBarDividerColor: Colors.transparent,
             systemNavigationBarIconBrightness: Brightness.light,
           )
         : SystemUiOverlayStyle.dark.copyWith(
             statusBarColor: Colors.transparent,
-            systemNavigationBarColor: c.bgCanvas,
+            systemNavigationBarColor: Colors.transparent,
+            systemNavigationBarDividerColor: Colors.transparent,
             systemNavigationBarIconBrightness: Brightness.dark,
           );
 
@@ -133,120 +150,93 @@ class _MainNavigatorState extends State<MainNavigator> {
             ),
           );
 
+          // --- TABLET / DEX: BARRA LATERAL FLUTUANTE EM LIQUID GLASS ---
           if (useRail) {
             return Scaffold(
               backgroundColor: c.bgCanvas,
-              body: Row(
+              body: Stack(
                 children: [
-                  Container(
-                    decoration: BoxDecoration(
-                      color: c.surfacePrimary,
-                      border: Border(
-                        right: BorderSide(color: c.borderSubtle, width: 1),
-                      ),
+                  Positioned.fill(
+                    child: Padding(
+                      padding: const EdgeInsets.only(left: 108),
+                      child: activeBody,
                     ),
+                  ),
+                  Positioned(
+                    left: 16,
+                    top: 16,
+                    bottom: 16,
                     child: SafeArea(
-                      child: NavigationRail(
-                        selectedIndex: _currentIndex,
-                        onDestinationSelected: _onTabSelected,
-                        backgroundColor: Colors.transparent,
-                        minWidth: 88,
-                        groupAlignment: -0.85,
-                        labelType: NavigationRailLabelType.all,
-                        indicatorColor: c.accentSoft,
-                        indicatorShape: const StadiumBorder(),
-                        selectedIconTheme:
-                            IconThemeData(color: c.accent, size: 22),
-                        unselectedIconTheme:
-                            IconThemeData(color: c.textSecondary, size: 22),
-                        selectedLabelTextStyle: TextStyle(
-                          color: c.accent,
-                          fontSize: 12,
-                          fontWeight: FontWeight.w700,
+                      child: SizedBox(
+                        width: 82,
+                        child: GymGlassCapsule(
+                          borderRadius: 28,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 14,
+                          ),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.max,
+                            children: [
+                              const SizedBox(height: 6),
+                              ...List.generate(_navItems.length, (index) {
+                                final item = _navItems[index];
+                                final bool selected = _currentIndex == index;
+                                return Padding(
+                                  padding: const EdgeInsets.only(bottom: 8),
+                                  child: _buildGlassTabItem(
+                                    c,
+                                    item: item,
+                                    selected: selected,
+                                    reduceMotion: reduceMotion,
+                                    onTap: () => _onTabSelected(index),
+                                  ),
+                                );
+                              }),
+                            ],
+                          ),
                         ),
-                        unselectedLabelTextStyle: TextStyle(
-                          color: c.textSecondary,
-                          fontSize: 12,
-                          fontWeight: FontWeight.w500,
-                        ),
-                        destinations: _navItems
-                            .map(
-                              (item) => NavigationRailDestination(
-                                icon: Icon(item.icon),
-                                label: Text(item.label),
-                              ),
-                            )
-                            .toList(),
                       ),
                     ),
                   ),
-                  Expanded(child: activeBody),
                 ],
               ),
             );
           }
 
-          // Celular: Cápsula flutuante Liquid Glass respeitando SafeArea
+          // --- CELULAR: CÁPSULA FLUTUANTE LIQUID GLASS REAL (CONTEÚDO PASSA POR TRÁS) ---
+          final media = MediaQuery.of(context);
+
           return Scaffold(
             backgroundColor: c.bgCanvas,
-            body: activeBody,
+            extendBody: true, // Elimina o bloco preto atrás/nas laterais da barra
+            body: MediaQuery(
+              // Mantém o conteúdo rolando por baixo da barra, mas dá respiro extra no fim da rolagem
+              data: media.copyWith(
+                padding: media.padding.copyWith(
+                  bottom: media.padding.bottom + 88,
+                ),
+              ),
+              child: activeBody,
+            ),
             bottomNavigationBar: SafeArea(
               top: false,
               child: Padding(
-                padding: const EdgeInsets.fromLTRB(16, 6, 16, 10),
+                padding: const EdgeInsets.fromLTRB(18, 0, 18, 12),
                 child: GymGlassCapsule(
-                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+                  borderRadius: 34,
+                  padding: const EdgeInsets.all(6),
                   child: Row(
                     children: List.generate(_navItems.length, (index) {
                       final item = _navItems[index];
                       final bool selected = _currentIndex == index;
                       return Expanded(
-                        child: Semantics(
-                          button: true,
+                        child: _buildGlassTabItem(
+                          c,
+                          item: item,
                           selected: selected,
-                          label: item.label,
-                          child: InkWell(
-                            borderRadius: BorderRadius.circular(24),
-                            onTap: () => _onTabSelected(index),
-                            child: AnimatedContainer(
-                              duration: reduceMotion
-                                  ? Duration.zero
-                                  : const Duration(milliseconds: 180),
-                              curve: Curves.easeOutCubic,
-                              padding: const EdgeInsets.symmetric(vertical: 8),
-                              decoration: BoxDecoration(
-                                color: selected
-                                    ? c.accentSoft
-                                    : Colors.transparent,
-                                borderRadius: BorderRadius.circular(24),
-                              ),
-                              child: Column(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Icon(
-                                    item.icon,
-                                    size: 21,
-                                    color:
-                                        selected ? c.accent : c.textSecondary,
-                                  ),
-                                  const SizedBox(height: 3),
-                                  Text(
-                                    item.label,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(
-                                      color:
-                                          selected ? c.accent : c.textSecondary,
-                                      fontSize: 11,
-                                      fontWeight: selected
-                                          ? FontWeight.w700
-                                          : FontWeight.w500,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ),
+                          reduceMotion: reduceMotion,
+                          onTap: () => _onTabSelected(index),
                         ),
                       );
                     }),
@@ -256,6 +246,65 @@ class _MainNavigatorState extends State<MainNavigator> {
             ),
           );
         },
+      ),
+    );
+  }
+
+  Widget _buildGlassTabItem(
+    GymColors c, {
+    required _NavItem item,
+    required bool selected,
+    required bool reduceMotion,
+    required VoidCallback onTap,
+  }) {
+    final Color pillFill = c.isDark
+        ? Colors.white.withOpacity(0.14)
+        : Colors.black.withOpacity(0.08);
+    final Color pillBorder = c.isDark
+        ? Colors.white.withOpacity(0.18)
+        : Colors.white.withOpacity(0.75);
+
+    return Semantics(
+      button: true,
+      selected: selected,
+      label: item.label,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(26),
+        onTap: onTap,
+        child: AnimatedContainer(
+          duration: reduceMotion
+              ? Duration.zero
+              : const Duration(milliseconds: 180),
+          curve: Curves.easeOutCubic,
+          width: double.infinity,
+          padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 4),
+          decoration: BoxDecoration(
+            color: selected ? pillFill : Colors.transparent,
+            borderRadius: BorderRadius.circular(26),
+            border: selected ? Border.all(color: pillBorder, width: 0.8) : null,
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                item.icon,
+                size: 21,
+                color: selected ? c.accent : c.textSecondary,
+              ),
+              const SizedBox(height: 3),
+              Text(
+                item.label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: selected ? c.accent : c.textSecondary,
+                  fontSize: 11,
+                  fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }

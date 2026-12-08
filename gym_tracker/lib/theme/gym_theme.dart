@@ -401,54 +401,83 @@ class GymGlassBar extends StatelessWidget {
   }
 }
 
-/// Cápsula flutuante Liquid Glass (para barra de abas flutuante ou controles suspensos)
+
+/// Cápsula flutuante Liquid Glass real (desfoque translúcido + brilho especular + sombra externa)
 class GymGlassCapsule extends StatelessWidget {
   final Widget child;
   final EdgeInsetsGeometry padding;
+  final double borderRadius;
 
   const GymGlassCapsule({
     super.key,
     required this.child,
     this.padding = const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+    this.borderRadius = 32,
   });
 
   @override
   Widget build(BuildContext context) {
     final c = context.gym;
     final bool highContrast = MediaQuery.highContrastOf(context);
-    final Color fill = highContrast
-        ? c.surfacePrimary
-        : (c.isDark
-            ? const Color(0xCC1C1C1E)
-            : const Color(0xDBFFFFFF));
+    final BorderRadius radius = BorderRadius.circular(borderRadius);
 
-    final box = Container(
-      padding: padding,
-      decoration: BoxDecoration(
-        color: fill,
-        borderRadius: BorderRadius.circular(32),
-        border: Border.all(
-          color: highContrast ? c.borderSubtle : c.glassRim,
-          width: 1,
+    if (highContrast) {
+      return Container(
+        padding: padding,
+        decoration: BoxDecoration(
+          color: c.surfacePrimary,
+          borderRadius: radius,
+          border: Border.all(color: c.borderSubtle, width: 1.2),
         ),
+        child: child,
+      );
+    }
+
+    return Container(
+      decoration: BoxDecoration(
+        borderRadius: radius,
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withOpacity(c.isDark ? 0.45 : 0.10),
-            blurRadius: 24,
-            offset: const Offset(0, 8),
+            color: Colors.black.withOpacity(c.isDark ? 0.50 : 0.12),
+            blurRadius: 28,
+            spreadRadius: -4,
+            offset: const Offset(0, 12),
           ),
         ],
       ),
-      child: child,
-    );
-
-    if (highContrast) return box;
-
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(32),
-      child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 26, sigmaY: 26),
-        child: box,
+      child: ClipRRect(
+        borderRadius: radius,
+        child: BackdropFilter(
+          filter: ImageFilter.blur(sigmaX: 28, sigmaY: 28),
+          child: Container(
+            padding: padding,
+            decoration: BoxDecoration(
+              borderRadius: radius,
+              gradient: LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: c.isDark
+                    ? [
+                        const Color(0x663A3A40), // Brilho superior translúcido
+                        const Color(0x4D1C1C20), // Centro de vidro escuro
+                        const Color(0x5E141418), // Base levemente densa
+                      ]
+                    : [
+                        const Color(0xB8FFFFFF),
+                        const Color(0x8AF4F5F8),
+                        const Color(0xA6FFFFFF),
+                      ],
+              ),
+              border: Border.all(
+                color: c.isDark
+                    ? Colors.white.withOpacity(0.22)
+                    : Colors.white.withOpacity(0.85),
+                width: 1.0,
+              ),
+            ),
+            child: child,
+          ),
+        ),
       ),
     );
   }

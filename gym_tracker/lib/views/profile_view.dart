@@ -5,6 +5,7 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
+import '../services/update_service.dart';
 import '../theme/gym_theme.dart';
 
 class ProfileView extends StatefulWidget {
@@ -17,6 +18,7 @@ class ProfileView extends StatefulWidget {
 class _ProfileViewState extends State<ProfileView> {
   bool _isLoading = true;
   bool _isSaving = false;
+  bool _isCheckingUpdate = false;
   bool _obscureApiKey = true;
 
   String _userName = 'Atleta';
@@ -33,6 +35,70 @@ class _ProfileViewState extends State<ProfileView> {
     'Força',
     'Resistência',
     'Condicionamento',
+  ];
+
+  static const List> _appFeatures = [
+    {
+      'title': 'Treino ativo com persistência e proteção',
+      'desc':
+          'Auto-save em tempo real das séries, cargas e cronômetro, trava contra deslize acidental e retomada de onde você parou.',
+    },
+    {
+      'title': 'Troca rápida de aparelhos + Catálogo visual',
+      'desc':
+          'Substitua máquinas ocupadas com sugestões da IA ou navegue por grupo muscular com demonstrações animadas.',
+    },
+    {
+      'title': 'Inteligência Artificial (Gemini)',
+      'desc':
+          'Geração de treinos personalizados, leitura de fichas por foto/print, dicas de execução e estimativa de gasto calórico.',
+    },
+    {
+      'title': 'Google Health Connect',
+      'desc':
+          'Sincronização de sessões de musculação com calorias ativas e leitura de passos com filtro inteligente de fonte.',
+    },
+    {
+      'title': 'Progresso e Histórico seguro',
+      'desc':
+          'Gráfico de volume dos últimos 7 dias, histórico detalhado na nuvem, trava de confirmação ao apagar e botão Desfazer.',
+    },
+    {
+      'title': 'Design adaptativo Liquid Glass e OTA',
+      'desc':
+          'Modo Claro, Escuro e Sistema, layout responsivo para celular/tablet, exportação em CSV e atualizações OTA pelo GitHub.',
+    },
+  ];
+
+  static const List> _changelog = [
+    {
+      'version': 'v1.2.0',
+      'tag': 'Atual',
+      'items': [
+        'Barra flutuante e lateral com efeito Liquid Glass real (edge-to-edge sem bloco preto).',
+        'Atualizações OTA conectadas diretamente ao GitHub Releases com build automático.',
+        'Nova seção "Sobre o aplicativo" com lista completa de funções e histórico de versões.',
+      ],
+    },
+    {
+      'version': 'v1.1.0',
+      'tag': 'Design & Estabilidade',
+      'items': [
+        'Novo Design System com suporte a Modo Claro, Escuro e Sistema.',
+        'Persistência automática de treino em andamento e resolução de conflito de sessões pausadas.',
+        'Catálogo visual por grupo muscular com mini-vídeos animados.',
+        'Trava de confirmação ao deslizar no histórico + recuperação por Desfazer.',
+        'Filtro por aplicativo no Health Connect para evitar soma duplicada de passos.',
+      ],
+    },
+    {
+      'version': 'v1.0.0',
+      'tag': 'Base',
+      'items': [
+        'Planejamento semanal de treinos, cronômetro de treino e temporizador de descanso.',
+        'Integração com Firebase Auth, Firestore e Gemini IA.',
+      ],
+    },
   ];
 
   @override
@@ -139,7 +205,7 @@ class _ProfileViewState extends State<ProfileView> {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: const Text('Alterações salvas.'),
-            backgroundColor: context.gym.accent,
+            backgroundColor: context.gym.signalSuccess,
           ),
         );
       }
@@ -157,6 +223,222 @@ class _ProfileViewState extends State<ProfileView> {
         setState(() => _isSaving = false);
       }
     }
+  }
+
+  Future<void> _checkManualUpdate() async {
+    if (_isCheckingUpdate) return;
+    HapticFeedback.selectionClick();
+    setState(() => _isCheckingUpdate = true);
+
+    final info = await AppUpdateService.checkForUpdate();
+
+    if (!mounted) return;
+    setState(() => _isCheckingUpdate = false);
+
+    if (info == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: const Text(
+            'Não foi possível consultar o GitHub agora. Verifique sua conexão.',
+          ),
+          backgroundColor: context.gym.signalEnergy,
+        ),
+      );
+      return;
+    }
+
+    if (info.hasUpdate) {
+      await AppUpdateService.showUpdateDialog(context, info);
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'GymTracker já está na versão mais recente (v${info.currentVersion}).',
+          ),
+          backgroundColor: context.gym.signalSuccess,
+        ),
+      );
+    }
+  }
+
+  void _showAboutAppSheet() {
+    HapticFeedback.selectionClick();
+    final c = context.gym;
+
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: c.surfacePrimary,
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+      ),
+      builder: (sheetContext) {
+        return DraggableScrollableSheet(
+          expand: false,
+          initialChildSize: 0.78,
+          minChildSize: 0.5,
+          maxChildSize: 0.94,
+          builder: (_, scrollController) {
+            return Column(
+              children: [
+                const SizedBox(height: 12),
+                Container(
+                  width: 38,
+                  height: 4,
+                  decoration: BoxDecoration(
+                    color: c.textSecondary.withOpacity(0.35),
+                    borderRadius: BorderRadius.circular(2),
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(22, 16, 14, 12),
+                  child: Row(
+                    children: [
+                      Container(
+                        width: 44,
+                        height: 44,
+                        decoration: BoxDecoration(
+                          color: c.accentSoft,
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                        child: Icon(LucideIcons.dumbbell,
+                            color: c.accent, size: 22),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text('GymTracker', style: GymText.title3(c)),
+                            Text(
+                              'Versão ${AppUpdateService.currentVersion} • OTA GitHub ativo',
+                              style: GymTheme.tabular(GymText.caption1(c)),
+                            ),
+                          ],
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: 'Fechar',
+                        icon: Icon(LucideIcons.x, color: c.textSecondary),
+                        onPressed: () => Navigator.pop(sheetContext),
+                      ),
+                    ],
+                  ),
+                ),
+                Divider(color: c.borderSubtle, height: 1),
+                Expanded(
+                  child: ListView(
+                    controller: scrollController,
+                    padding: const EdgeInsets.fromLTRB(22, 18, 22, 32),
+                    children: [
+                      Text('Funções presentes', style: GymText.headline(c)),
+                      const SizedBox(height: 12),
+                      ..._appFeatures.map((feat) {
+                        return Container(
+                          margin: const EdgeInsets.only(bottom: 10),
+                          padding: const EdgeInsets.all(14),
+                          decoration: BoxDecoration(
+                            color: c.bgCanvas,
+                            borderRadius: BorderRadius.circular(16),
+                            border: Border.all(color: c.borderSubtle),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                feat['title']!,
+                                style: GymText.headline(c)
+                                    .copyWith(fontSize: 15),
+                              ),
+                              const SizedBox(height: 4),
+                              Text(
+                                feat['desc']!,
+                                style: GymText.footnote(c)
+                                    .copyWith(height: 1.4),
+                              ),
+                            ],
+                          ),
+                        );
+                      }),
+                      const SizedBox(height: 18),
+                      Text('Histórico de alterações',
+                          style: GymText.headline(c)),
+                      const SizedBox(height: 12),
+                      ..._changelog.map((release) {
+                        final List<dynamic> items =
+                            release['items'] as List<dynamic>;
+                        return Container(
+                          margin: const EdgeInsets.only(bottom: 12),
+                          padding: const EdgeInsets.all(16),
+                          decoration: BoxDecoration(
+                            color: c.bgCanvas,
+                            borderRadius: BorderRadius.circular(18),
+                            border: Border.all(color: c.borderSubtle),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  Text(
+                                    release['version'].toString(),
+                                    style: GymTheme.tabular(
+                                      GymText.headline(c)
+                                          .copyWith(color: c.accent),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 8,
+                                      vertical: 3,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: c.accentSoft,
+                                      borderRadius: BorderRadius.circular(8),
+                                    ),
+                                    child: Text(
+                                      release['tag'].toString(),
+                                      style: GymText.caption2(c)
+                                          .copyWith(color: c.accent),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 10),
+                              ...items.map((line) => Padding(
+                                    padding: const EdgeInsets.only(bottom: 6),
+                                    child: Row(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Text('•  ',
+                                            style: TextStyle(color: c.accent)),
+                                        Expanded(
+                                          child: Text(
+                                            line.toString(),
+                                            style: GymText.footnote(c).copyWith(
+                                              color: c.textPrimary,
+                                              height: 1.35,
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  )),
+                            ],
+                          ),
+                        );
+                      }),
+                    ],
+                  ),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
   }
 
   Future<void> _exportCsvData() async {
@@ -185,9 +467,11 @@ class _ProfileViewState extends State<ProfileView> {
       for (final workout in history) {
         if (workout is! Map) continue;
         final date = workout['dateIso']?.toString() ?? '';
-        final name = (workout['name']?.toString() ?? 'Treino').replaceAll(',', ' ');
+        final name =
+            (workout['name']?.toString() ?? 'Treino').replaceAll(',', ' ');
         final calories = workout['calories']?.toString() ?? '0';
-        final exercises = workout['exercises'] is List ? workout['exercises'] as List : [];
+        final exercises =
+            workout['exercises'] is List ? workout['exercises'] as List : [];
 
         for (final ex in exercises) {
           if (ex is! Map) continue;
@@ -195,7 +479,8 @@ class _ProfileViewState extends State<ProfileView> {
           final sets = ex['sets'] is List ? ex['sets'] as List : [];
           for (int i = 0; i < sets.length; i++) {
             final s = sets[i];
-            if (s is Map && (s['isCompleted'] == true || s['isCompleted'] == 'true')) {
+            if (s is Map &&
+                (s['isCompleted'] == true || s['isCompleted'] == 'true')) {
               final w = s['weight']?.toString() ?? '0';
               final r = s['reps']?.toString() ?? '0';
               buffer.writeln('$date,$name,$calories,$exName,${i + 1},$w,$r');
@@ -223,14 +508,8 @@ class _ProfileViewState extends State<ProfileView> {
               Icon(LucideIcons.download, color: c.accent, size: 22),
               const SizedBox(width: 10),
               Expanded(
-                child: Text(
-                  'Dados exportados (CSV)',
-                  style: TextStyle(
-                    color: c.textPrimary,
-                    fontSize: 18,
-                    fontWeight: FontWeight.w800,
-                  ),
-                ),
+                child:
+                    Text('Dados exportados (CSV)', style: GymText.headline(c)),
               ),
             ],
           ),
@@ -242,7 +521,7 @@ class _ProfileViewState extends State<ProfileView> {
               children: [
                 Text(
                   'O CSV já foi copiado para a área de transferência. Cole no Excel, Google Sheets ou em um arquivo .csv:',
-                  style: TextStyle(color: c.textSecondary, fontSize: 13, height: 1.4),
+                  style: GymText.footnote(c).copyWith(height: 1.4),
                 ),
                 const SizedBox(height: 12),
                 Container(
@@ -258,7 +537,8 @@ class _ProfileViewState extends State<ProfileView> {
                     child: SelectableText(
                       csv,
                       style: GymTheme.tabular(
-                        TextStyle(color: c.textPrimary, fontSize: 12, height: 1.4),
+                        TextStyle(
+                            color: c.textPrimary, fontSize: 12, height: 1.4),
                       ),
                     ),
                   ),
@@ -301,35 +581,24 @@ class _ProfileViewState extends State<ProfileView> {
           borderRadius: BorderRadius.circular(22),
           side: BorderSide(color: c.borderSubtle),
         ),
-        title: Text(
-          'Sair da conta?',
-          style: TextStyle(
-            color: c.textPrimary,
-            fontSize: 18,
-            fontWeight: FontWeight.w800,
-          ),
-        ),
+        title: Text('Sair da conta?', style: GymText.title3(c)),
         content: Text(
           'Seus treinos salvos na nuvem continuarão disponíveis quando você entrar novamente.',
-          style: TextStyle(color: c.textSecondary, fontSize: 14, height: 1.4),
+          style: GymText.subhead(c),
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(dialogContext, false),
             child: Text(
               'Cancelar',
-              style: TextStyle(color: c.textSecondary, fontWeight: FontWeight.w700),
+              style: TextStyle(
+                  color: c.textSecondary, fontWeight: FontWeight.w700),
             ),
           ),
           ElevatedButton(
             onPressed: () => Navigator.pop(dialogContext, true),
-            style: ElevatedButton.styleFrom(
-              backgroundColor: c.signalDestructive,
-              foregroundColor: Colors.white,
-              elevation: 0,
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-            ),
-            child: const Text('Sair', style: TextStyle(fontWeight: FontWeight.w700)),
+            style: GymButtons.destructive(c),
+            child: const Text('Sair'),
           ),
         ],
       ),
@@ -354,32 +623,30 @@ class _ProfileViewState extends State<ProfileView> {
     return Scaffold(
       backgroundColor: c.bgCanvas,
       body: SafeArea(
+        bottom: false,
         child: LayoutBuilder(
           builder: (context, constraints) {
             final bool isWide = constraints.maxWidth >= 720;
             final double horizontalPad = isWide ? 32 : 20;
 
             return SingleChildScrollView(
-              padding: EdgeInsets.fromLTRB(horizontalPad, 20, horizontalPad, 36),
+              keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+              padding: EdgeInsets.fromLTRB(
+                horizontalPad,
+                20,
+                horizontalPad,
+                isWide ? 36 : 120,
+              ),
               child: Center(
                 child: ConstrainedBox(
                   constraints: const BoxConstraints(maxWidth: 760),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      // --- CABEÇALHO DO PERFIL ---
-                      Text(
-                        'Perfil',
-                        style: TextStyle(
-                          color: c.textPrimary,
-                          fontSize: 28,
-                          fontWeight: FontWeight.w800,
-                          letterSpacing: -0.7,
-                        ),
-                      ),
+                      Text('Perfil', style: GymText.title1(c)),
                       const SizedBox(height: 16),
 
-                      // Card de Identidade do Usuário
+                      // Card de Identidade
                       Container(
                         padding: const EdgeInsets.all(18),
                         decoration: BoxDecoration(
@@ -413,22 +680,12 @@ class _ProfileViewState extends State<ProfileView> {
                               child: Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
-                                  Text(
-                                    _userName,
-                                    style: TextStyle(
-                                      color: c.textPrimary,
-                                      fontSize: 18,
-                                      fontWeight: FontWeight.w800,
-                                    ),
-                                  ),
+                                  Text(_userName, style: GymText.headline(c)),
                                   if (_userEmail.isNotEmpty) ...[
                                     const SizedBox(height: 2),
                                     Text(
                                       _userEmail,
-                                      style: TextStyle(
-                                        color: c.textSecondary,
-                                        fontSize: 14,
-                                      ),
+                                      style: GymText.footnote(c),
                                       overflow: TextOverflow.ellipsis,
                                     ),
                                   ],
@@ -441,7 +698,7 @@ class _ProfileViewState extends State<ProfileView> {
 
                       const SizedBox(height: 24),
 
-                      // --- APARÊNCIA (SELETOR DE TEMA) ---
+                      // --- APARÊNCIA ---
                       _buildSectionTitle(c, 'Aparência'),
                       const SizedBox(height: 10),
                       Container(
@@ -457,20 +714,12 @@ class _ProfileViewState extends State<ProfileView> {
                           children: [
                             Text(
                               'Tema do aplicativo',
-                              style: TextStyle(
-                                color: c.textPrimary,
-                                fontSize: 15,
-                                fontWeight: FontWeight.w700,
-                              ),
+                              style: GymText.headline(c).copyWith(fontSize: 15),
                             ),
                             const SizedBox(height: 4),
                             Text(
-                              'Por padrão segue a configuração do aparelho, mas você pode fixar o modo claro ou escuro.',
-                              style: TextStyle(
-                                color: c.textSecondary,
-                                fontSize: 13,
-                                height: 1.35,
-                              ),
+                              'Segue o aparelho por padrão ou fixa o modo Claro/Escuro.',
+                              style: GymText.footnote(c),
                             ),
                             const SizedBox(height: 14),
                             ValueListenableBuilder<ThemeMode>(
@@ -480,7 +729,7 @@ class _ProfileViewState extends State<ProfileView> {
                                   padding: const EdgeInsets.all(4),
                                   decoration: BoxDecoration(
                                     color: c.bgCanvas,
-                                    borderRadius: BorderRadius.circular(14),
+                                    borderRadius: BorderRadius.circular(24),
                                     border: Border.all(color: c.borderSubtle),
                                   ),
                                   child: Row(
@@ -574,15 +823,10 @@ class _ProfileViewState extends State<ProfileView> {
                               dropdownColor: c.surfacePrimary,
                               icon: Icon(Icons.keyboard_arrow_down_rounded,
                                   color: c.textSecondary),
-                              style: TextStyle(
-                                color: c.textPrimary,
-                                fontSize: 15,
-                                fontWeight: FontWeight.w600,
-                              ),
+                              style: GymText.callout(c),
                               decoration: InputDecoration(
                                 labelText: 'Objetivo principal',
-                                labelStyle: TextStyle(
-                                    color: c.textSecondary, fontSize: 13),
+                                labelStyle: GymText.footnote(c),
                                 prefixIcon: Icon(LucideIcons.target,
                                     color: c.accent, size: 20),
                                 filled: true,
@@ -604,12 +848,10 @@ class _ProfileViewState extends State<ProfileView> {
                                 ),
                               ),
                               items: _goalOptions
-                                  .map(
-                                    (g) => DropdownMenuItem(
-                                      value: g,
-                                      child: Text(g),
-                                    ),
-                                  )
+                                  .map((g) => DropdownMenuItem(
+                                        value: g,
+                                        child: Text(g),
+                                      ))
                                   .toList(),
                               onChanged: (val) {
                                 if (val != null) {
@@ -636,15 +878,10 @@ class _ProfileViewState extends State<ProfileView> {
                         child: TextField(
                           controller: _apiKeyCtrl,
                           obscureText: _obscureApiKey,
-                          style: TextStyle(
-                            color: c.textPrimary,
-                            fontSize: 15,
-                            fontWeight: FontWeight.w600,
-                          ),
+                          style: GymText.callout(c),
                           decoration: InputDecoration(
                             labelText: 'Chave da API Gemini',
-                            labelStyle:
-                                TextStyle(color: c.textSecondary, fontSize: 13),
+                            labelStyle: GymText.footnote(c),
                             prefixIcon: Icon(LucideIcons.key,
                                 color: c.textSecondary, size: 20),
                             suffixIcon: IconButton(
@@ -686,20 +923,85 @@ class _ProfileViewState extends State<ProfileView> {
 
                       const SizedBox(height: 24),
 
+                      // --- SOBRE O APLICATIVO E ATUALIZAÇÕES OTA ---
+                      _buildSectionTitle(c, 'Sobre o aplicativo'),
+                      const SizedBox(height: 10),
+                      Container(
+                        padding: const EdgeInsets.all(16),
+                        decoration: BoxDecoration(
+                          color: c.surfacePrimary,
+                          borderRadius: BorderRadius.circular(22),
+                          border: Border.all(color: c.borderSubtle),
+                        ),
+                        child: Column(
+                          children: [
+                            ListTile(
+                              contentPadding: const EdgeInsets.symmetric(
+                                  horizontal: 4, vertical: 2),
+                              leading: Container(
+                                width: 42,
+                                height: 42,
+                                decoration: BoxDecoration(
+                                  color: c.accentSoft,
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                                child: Icon(LucideIcons.info,
+                                    color: c.accent, size: 20),
+                              ),
+                              title: Text(
+                                'Sobre o GymTracker',
+                                style:
+                                    GymText.headline(c).copyWith(fontSize: 15),
+                              ),
+                              subtitle: Text(
+                                'Versão ${AppUpdateService.currentVersion} • Funções e novidades',
+                                style: GymTheme.tabular(GymText.footnote(c)),
+                              ),
+                              trailing: Icon(
+                                LucideIcons.chevronRight,
+                                color: c.textSecondary,
+                                size: 20,
+                              ),
+                              onTap: _showAboutAppSheet,
+                            ),
+                            Divider(color: c.borderSubtle, height: 16),
+                            SizedBox(
+                              width: double.infinity,
+                              child: TextButton.icon(
+                                onPressed: _isCheckingUpdate
+                                    ? null
+                                    : _checkManualUpdate,
+                                icon: _isCheckingUpdate
+                                    ? SizedBox(
+                                        width: 16,
+                                        height: 16,
+                                        child: CircularProgressIndicator(
+                                          color: c.accent,
+                                          strokeWidth: 2,
+                                        ),
+                                      )
+                                    : const Icon(LucideIcons.refreshCw,
+                                        size: 17),
+                                label: Text(
+                                  _isCheckingUpdate
+                                      ? 'Verificando no GitHub...'
+                                      : 'Verificar atualizações (OTA)',
+                                ),
+                                style: GymButtons.tinted(c),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+
+                      const SizedBox(height: 24),
+
                       // --- AÇÕES PRINCIPAIS ---
                       SizedBox(
                         width: double.infinity,
-                        height: 50,
                         child: ElevatedButton(
                           onPressed: _isSaving ? null : _saveProfile,
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: c.accent,
-                            foregroundColor: c.onAccent,
-                            elevation: 0,
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(14),
-                            ),
-                          ),
+                          style: GymButtons.filled(c),
                           child: _isSaving
                               ? SizedBox(
                                   width: 20,
@@ -709,13 +1011,7 @@ class _ProfileViewState extends State<ProfileView> {
                                     strokeWidth: 2,
                                   ),
                                 )
-                              : const Text(
-                                  'Salvar alterações',
-                                  style: TextStyle(
-                                    fontSize: 15,
-                                    fontWeight: FontWeight.w800,
-                                  ),
-                                ),
+                              : const Text('Salvar alterações'),
                         ),
                       ),
 
@@ -724,55 +1020,34 @@ class _ProfileViewState extends State<ProfileView> {
                       Row(
                         children: [
                           Expanded(
-                            child: SizedBox(
-                              height: 48,
-                              child: OutlinedButton.icon(
-                                onPressed: _exportCsvData,
-                                icon: Icon(LucideIcons.download,
-                                    color: c.textPrimary, size: 18),
-                                label: Text(
-                                  'Exportar CSV',
-                                  style: TextStyle(
-                                    color: c.textPrimary,
-                                    fontSize: 14,
-                                    fontWeight: FontWeight.w700,
-                                  ),
-                                ),
-                                style: OutlinedButton.styleFrom(
-                                  backgroundColor: c.surfacePrimary,
-                                  side: BorderSide(color: c.borderSubtle),
-                                  shape: RoundedRectangleBorder(
-                                    borderRadius: BorderRadius.circular(14),
-                                  ),
-                                ),
-                              ),
+                            child: TextButton.icon(
+                              onPressed: _exportCsvData,
+                              icon: const Icon(LucideIcons.download, size: 17),
+                              label: const Text('Exportar CSV'),
+                              style: GymButtons.gray(c),
                             ),
                           ),
                           const SizedBox(width: 12),
                           Expanded(
-                            child: SizedBox(
-                              height: 48,
-                              child: OutlinedButton.icon(
-                                onPressed: _confirmSignOut,
-                                icon: Icon(LucideIcons.logOut,
-                                    color: c.signalDestructive, size: 18),
-                                label: Text(
-                                  'Sair da conta',
-                                  style: TextStyle(
-                                    color: c.signalDestructive,
-                                    fontSize: 14,
-                                    fontWeight: FontWeight.w700,
-                                  ),
+                            child: OutlinedButton.icon(
+                              onPressed: _confirmSignOut,
+                              icon: Icon(LucideIcons.logOut,
+                                  color: c.signalDestructive, size: 17),
+                              label: Text(
+                                'Sair da conta',
+                                style: TextStyle(
+                                  color: c.signalDestructive,
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.w600,
                                 ),
-                                style: OutlinedButton.styleFrom(
-                                  backgroundColor: c.surfacePrimary,
-                                  side: BorderSide(
-                                    color: c.signalDestructive.withOpacity(0.4),
-                                  ),
-                                  shape: RoundedRectangleBorder(
-                                    borderRadius: BorderRadius.circular(14),
-                                  ),
+                              ),
+                              style: OutlinedButton.styleFrom(
+                                minimumSize: const Size(44, 48),
+                                backgroundColor: c.surfacePrimary,
+                                side: BorderSide(
+                                  color: c.signalDestructive.withOpacity(0.45),
                                 ),
+                                shape: const StadiumBorder(),
                               ),
                             ),
                           ),
@@ -792,15 +1067,7 @@ class _ProfileViewState extends State<ProfileView> {
   Widget _buildSectionTitle(GymColors c, String title) {
     return Padding(
       padding: const EdgeInsets.only(left: 4),
-      child: Text(
-        title,
-        style: TextStyle(
-          color: c.textSecondary,
-          fontSize: 13,
-          fontWeight: FontWeight.w700,
-          letterSpacing: 0.2,
-        ),
-      ),
+      child: Text(title, style: GymText.footnote(c)),
     );
   }
 
@@ -817,14 +1084,14 @@ class _ProfileViewState extends State<ProfileView> {
         selected: selected,
         label: 'Tema $label',
         child: InkWell(
-          borderRadius: BorderRadius.circular(10),
+          borderRadius: BorderRadius.circular(20),
           onTap: onTap,
           child: AnimatedContainer(
             duration: const Duration(milliseconds: 160),
             height: 42,
             decoration: BoxDecoration(
               color: selected ? c.surfacePrimary : Colors.transparent,
-              borderRadius: BorderRadius.circular(10),
+              borderRadius: BorderRadius.circular(20),
               border: selected ? Border.all(color: c.borderSubtle) : null,
             ),
             child: Row(
@@ -860,11 +1127,7 @@ class _ProfileViewState extends State<ProfileView> {
     TextInputType? keyboardType,
     bool tabular = false,
   }) {
-    final textStyle = TextStyle(
-      color: c.textPrimary,
-      fontSize: 15,
-      fontWeight: FontWeight.w600,
-    );
+    final textStyle = GymText.callout(c);
 
     return TextField(
       controller: controller,
@@ -872,7 +1135,7 @@ class _ProfileViewState extends State<ProfileView> {
       style: tabular ? GymTheme.tabular(textStyle) : textStyle,
       decoration: InputDecoration(
         labelText: label,
-        labelStyle: TextStyle(color: c.textSecondary, fontSize: 13),
+        labelStyle: GymText.footnote(c),
         prefixIcon: Icon(icon, color: c.textSecondary, size: 20),
         filled: true,
         fillColor: c.bgCanvas,
