@@ -1,4 +1,3 @@
-import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
@@ -9,6 +8,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import '../services/ai_coach_service.dart';
 import '../services/encrypted_photo_service.dart';
 import '../services/update_service.dart';
+import '../services/workout_history_service.dart';
 import '../theme/gym_theme.dart';
 
 typedef ProfileFeature = Map<String, String>;
@@ -688,12 +688,9 @@ class _ProfileViewState extends State<ProfileView> {
 
   Future<void> _exportCsvData() async {
     HapticFeedback.selectionClick();
-    final user = FirebaseAuth.instance.currentUser;
-    final uid = user?.uid ?? 'default';
-    final prefs = await SharedPreferences.getInstance();
-    final String? historyJson = prefs.getString('workout_history_$uid');
+    final history = await WorkoutHistoryService.loadLocalHistory();
 
-    if (historyJson == null || historyJson.isEmpty) {
+    if (history.isEmpty) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
@@ -705,30 +702,22 @@ class _ProfileViewState extends State<ProfileView> {
     }
 
     try {
-      final List<dynamic> history = jsonDecode(historyJson);
       final buffer = StringBuffer();
       buffer.writeln('Data,Treino,Calorias(kcal),Exercicio,Serie,Carga(kg),Reps');
 
       for (final workout in history) {
-        if (workout is! Map) continue;
-        final date = workout['dateIso']?.toString() ?? '';
-        final name =
-            (workout['name']?.toString() ?? 'Treino').replaceAll(',', ' ');
-        final calories = workout['calories']?.toString() ?? '0';
-        final exercises =
-            workout['exercises'] is List ? workout['exercises'] as List : [];
+        final date = workout.dateIso;
+        final name = workout.name.replaceAll(',', ' ');
+        final calories = workout.calories.toString();
 
-        for (final ex in exercises) {
-          if (ex is! Map) continue;
-          final exName = (ex['name']?.toString() ?? '').replaceAll(',', ' ');
-          final sets = ex['sets'] is List ? ex['sets'] as List : [];
-          for (int i = 0; i < sets.length; i++) {
-            final s = sets[i];
-            if (s is Map &&
-                (s['isCompleted'] == true || s['isCompleted'] == 'true')) {
-              final w = s['weight']?.toString() ?? '0';
-              final r = s['reps']?.toString() ?? '0';
-              buffer.writeln('$date,$name,$calories,$exName,${i + 1},$w,$r');
+        for (final ex in workout.exercises) {
+          final exName = ex.name.replaceAll(',', ' ');
+          for (int i = 0; i < ex.sets.length; i++) {
+            final s = ex.sets[i];
+            if (s.isCompleted) {
+              buffer.writeln(
+                '$date,$name,$calories,$exName,${i + 1},${s.weight},${s.reps}',
+              );
             }
           }
         }

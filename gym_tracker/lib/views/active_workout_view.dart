@@ -13,39 +13,19 @@ import 'package:vibration/vibration.dart';
 import '../services/ai_coach_service.dart';
 import '../services/ai_service.dart';
 import '../services/health_service.dart';
+import '../services/workout_history_service.dart';
+import '../models/workout.dart';
 import '../theme/gym_theme.dart';
 import '../widgets/animated_gym_icon.dart';
 import '../widgets/exercise_media_preview.dart';
 
 typedef WorkoutMap = Map<String, dynamic>;
 
-class ActiveSet {
-  bool isCompleted;
-  double weight;
-  int reps;
 
-  ActiveSet({
-    required this.isCompleted,
-    required this.weight,
-    required this.reps,
-  });
-
-  WorkoutMap toMap() => {
-        'isCompleted': isCompleted,
-        'weight': weight,
-        'reps': reps,
-      };
-
-  factory ActiveSet.fromMap(WorkoutMap map) => ActiveSet(
-        isCompleted: map['isCompleted'] == true,
-        weight: double.tryParse(map['weight']?.toString() ?? '0') ?? 0,
-        reps: int.tryParse(map['reps']?.toString() ?? '10') ?? 10,
-      );
-}
 
 class ActiveExercise {
   String name;
-  List<ActiveSet> sets;
+  List<SetLog> sets;
   int restSeconds;
   bool showMedia;
   int swapVersion;
@@ -66,11 +46,11 @@ class ActiveExercise {
       };
 
   factory ActiveExercise.fromMap(WorkoutMap map) {
-    final List<ActiveSet> parsedSets = [];
+    final List<SetLog> parsedSets = [];
     if (map['sets'] is List) {
       for (final item in (map['sets'] as List)) {
         if (item is Map) {
-          parsedSets.add(ActiveSet.fromMap(WorkoutMap.from(item)));
+          parsedSets.add(SetLog.fromMap(WorkoutMap.from(item)));
         }
       }
     }
@@ -290,9 +270,9 @@ class _ActiveWorkoutViewState extends State<ActiveWorkoutView> {
           reps = int.tryParse(repsStr.trim()) ?? 10;
         }
 
-        final List<ActiveSet> activeSets = List.generate(
+        final List<SetLog> activeSets = List.generate(
           setsCount,
-          (_) => ActiveSet(isCompleted: false, weight: load, reps: reps),
+          (_) => SetLog(isCompleted: false, weight: load, reps: reps),
         );
 
         _activeExercises.add(ActiveExercise(
@@ -676,46 +656,20 @@ class _ActiveWorkoutViewState extends State<ActiveWorkoutView> {
   }
 
   Future<bool> _loadHistoryForSingleExercise(ActiveExercise activeEx) async {
-    final prefs = await SharedPreferences.getInstance();
-    final user = FirebaseAuth.instance.currentUser;
-    final uid = user?.uid ?? 'default';
-
-    final String? savedData = prefs.getString('workout_history_$uid');
-    if (savedData == null) return false;
-
     try {
-      final List<dynamic> history = jsonDecode(savedData);
-      final targetName = activeEx.name.trim().toLowerCase();
+      final pastSets =
+          await WorkoutHistoryService.findLastSetsForExercise(activeEx.name);
+      if (pastSets == null || pastSets.isEmpty) return false;
 
-      for (final workout in history) {
-        if (workout is Map && workout['exercises'] is List) {
-          for (final pastEx in (workout['exercises'] as List)) {
-            if (pastEx is! Map) continue;
-            final pastName =
-                (pastEx['name'] ?? '').toString().trim().toLowerCase();
-            if (pastName == targetName && pastEx['sets'] is List) {
-              final List<dynamic> pastSets = pastEx['sets'] as List;
-              for (int i = 0;
-                  i < activeEx.sets.length && i < pastSets.length;
-                  i++) {
-                if (pastSets[i] is Map) {
-                  activeEx.sets[i].weight = double.tryParse(
-                          pastSets[i]['weight']?.toString() ?? '0') ??
-                      0;
-                  activeEx.sets[i].reps =
-                      int.tryParse(pastSets[i]['reps']?.toString() ?? '10') ??
-                          10;
-                }
-              }
-              return true;
-            }
-          }
-        }
+      for (int i = 0; i < activeEx.sets.length && i < pastSets.length; i++) {
+        activeEx.sets[i].weight = pastSets[i].weight;
+        activeEx.sets[i].reps = pastSets[i].reps;
       }
+      return true;
     } catch (e) {
       debugPrint('Erro ao extrair histórico do exercício: $e');
+      return false;
     }
-    return false;
   }
 
   String _detectBodyPart(String exerciseName) {
@@ -1304,7 +1258,7 @@ class _ActiveWorkoutViewState extends State<ActiveWorkoutView> {
           name: result['name'].toString(),
           sets: List.generate(
             setsCount,
-            (_) => ActiveSet(isCompleted: false, weight: 0, reps: repsCount),
+            (_) => SetLog(isCompleted: false, weight: 0, reps: repsCount),
           ),
           restSeconds: restSecs,
           showMedia: true,
@@ -1538,7 +1492,7 @@ class _ActiveWorkoutViewState extends State<ActiveWorkoutView> {
           name: nameCtrl.text.trim(),
           sets: List.generate(
             int.tryParse(setsCtrl.text) ?? 4,
-            (_) => ActiveSet(
+            (_) => SetLog(
               isCompleted: false,
               weight: 0,
               reps: int.tryParse(repsCtrl.text) ?? 12,
@@ -1808,27 +1762,27 @@ class _ActiveWorkoutViewState extends State<ActiveWorkoutView> {
     final user = FirebaseAuth.instance.currentUser;
     final uid = user?.uid ?? 'default';
 
-    final List<WorkoutMap> finalExercises = [];
+    final List<ExerciseLog> completedExercises = [];
 
     for (final ex in _activeExercises) {
-      final List<WorkoutMap> finalSets = [];
-      for (final set in ex.sets) {
-        finalSets.add({
-          'isCompleted': set.isCompleted,
-          'weight': set.weight,
-          'reps': set.reps,
-        });
-      }
+      final List<SetLog> clonedSets = ex.sets
+          .map(
+            (set) => SetLog(
+              isCompleted: set.isCompleted,
+              weight: set.weight,
+              reps: set.reps,
+            ),
+          )
+          .toList();
 
-      if (finalSets.any((s) => s['isCompleted'] == true)) {
-        finalExercises.add({
-          'name': ex.name,
-          'sets': finalSets,
-        });
+      if (clonedSets.any((s) => s.isCompleted)) {
+        completedExercises.add(
+          ExerciseLog(name: ex.name, sets: clonedSets),
+        );
       }
     }
 
-    if (finalExercises.isEmpty) {
+    if (completedExercises.isEmpty) {
       await _showExitProtectionDialog();
       return;
     }
@@ -1840,53 +1794,60 @@ class _ActiveWorkoutViewState extends State<ActiveWorkoutView> {
     try {
       await _saveAsPlannedWorkoutForToday();
 
-      final DateTime endTime = DateTime.now();
+      final DateTime endTimeUtc = DateTime.now().toUtc();
       int durationMinutes = _elapsedSeconds.value ~/ 60;
       if (durationMinutes < 1) durationMinutes = 1;
 
-      final int estimatedCalories =
-          await AiWorkoutService.estimateWorkoutCalories(
-        completedExercises: finalExercises,
+      int estimatedCalories = 0;
+      try {
+        estimatedCalories = await AiWorkoutService.estimateWorkoutCalories(
+          completedExercises:
+              completedExercises.map((e) => e.toMap()).toList(),
+          durationMinutes: durationMinutes,
+        ).timeout(const Duration(seconds: 6));
+      } catch (e) {
+        debugPrint('Estimativa de calorias indisponível offline: $e');
+      }
+
+      final session = WorkoutSession(
+        id: WorkoutHistoryService.generateUuidV4(),
+        name: _formattedHeaderTitle,
+        dateUtc: endTimeUtc,
+        updatedAtUtc: endTimeUtc,
+        userUid: uid,
+        calories: estimatedCalories,
         durationMinutes: durationMinutes,
+        exercises: completedExercises,
+        isSynced: false,
       );
 
-      final WorkoutMap workoutData = {
-        'name': _formattedHeaderTitle,
-        'dateIso': endTime.toIso8601String(),
-        'userUid': uid,
-        'calories': estimatedCalories,
-        'durationMinutes': durationMinutes,
-        'exercises': finalExercises,
-      };
+      // Offline-first: grava local imediatamente e envia ao Firestore em background
+      await WorkoutHistoryService.saveCompletedWorkout(session);
 
-      final prefs = await SharedPreferences.getInstance();
-      List<dynamic> history = [];
-      final String? savedData = prefs.getString('workout_history_$uid');
-      if (savedData != null) history = jsonDecode(savedData);
-
-      history.insert(0, workoutData);
-      await prefs.setString('workout_history_$uid', jsonEncode(history));
-
-      await FirebaseFirestore.instance
-          .collection('workout_history')
-          .add(workoutData);
-
-      final bool syncedHealth = await HealthService.saveWorkout(
-        title: '$_formattedHeaderTitle - GymTracker',
-        startTime: _workoutStartTime,
-        endTime: endTime,
-        caloriesBurned: estimatedCalories,
-      );
+      bool syncedHealth = false;
+      try {
+        syncedHealth = await HealthService.saveWorkout(
+          title: '$_formattedHeaderTitle - GymTracker',
+          startTime: _workoutStartTime,
+          endTime: endTimeUtc.toLocal(),
+          caloriesBurned: estimatedCalories,
+        ).timeout(const Duration(seconds: 4));
+      } catch (e) {
+        debugPrint('Health Connect ignorado ao concluir: $e');
+      }
 
       await _clearActiveSessionState();
 
       if (mounted) {
+        final String calLabel = estimatedCalories > 0
+            ? ' • $estimatedCalories kcal estimadas'
+            : '';
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
               syncedHealth
-                  ? 'Treino salvo • $estimatedCalories kcal estimadas (Health Connect sincronizado)'
-                  : 'Treino salvo • $estimatedCalories kcal estimadas',
+                  ? 'Treino salvo$calLabel (Health Connect sincronizado)'
+                  : 'Treino salvo$calLabel',
             ),
             backgroundColor: context.gym.signalSuccess,
           ),
@@ -2544,7 +2505,7 @@ class _ActiveWorkoutViewState extends State<ActiveWorkoutView> {
                                     onPressed: () {
                                       HapticFeedback.selectionClick();
                                       setState(() {
-                                        ex.sets.add(ActiveSet(
+                                        ex.sets.add(SetLog(
                                           isCompleted: false,
                                           weight: ex.sets.isNotEmpty
                                               ? ex.sets.last.weight

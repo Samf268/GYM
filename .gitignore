@@ -1,0 +1,5 @@
+
+*.jks
+*.keystore
+android/key.properties
+gym_tracker/android/key.properties

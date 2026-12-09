@@ -12,7 +12,12 @@
           "package_name": "com.example.gym_tracker"
         }
       },
-      "oauth_client": [],
+      "oauth_client": [
+        {
+          "client_id": "46312439935-fuvkrkhn7adgmeh2prj7uvj3enpgvpir.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
       "api_key": [
         {
           "current_key": "AIzaSyDPwuPiPar-3zD3VjbuYuZgEug351NJH30"
@@ -20,7 +25,63 @@
       ],
       "services": {
         "appinvite_service": {
-          "other_platform_oauth_client": []
+          "other_platform_oauth_client": [
+            {
+              "client_id": "46312439935-fuvkrkhn7adgmeh2prj7uvj3enpgvpir.apps.googleusercontent.com",
+              "client_type": 3
+            },
+            {
+              "client_id": "46312439935-tsg5eaqle5qg0k1nr6n1bsacua6u9dpm.apps.googleusercontent.com",
+              "client_type": 2,
+              "ios_info": {
+                "bundle_id": "com.example.gymTracker"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:46312439935:android:cc1c52bff7e2724da37f4a",
+        "android_client_info": {
+          "package_name": "com.samf268.gymtracker"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "46312439935-cv8ktfpa4t080r80ng59foq4np5thhln.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.samf268.gymtracker",
+            "certificate_hash": "969fcb7bbb283b20dd1e8bc29c86752e12885f86"
+          }
+        },
+        {
+          "client_id": "46312439935-fuvkrkhn7adgmeh2prj7uvj3enpgvpir.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDPwuPiPar-3zD3VjbuYuZgEug351NJH30"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "46312439935-fuvkrkhn7adgmeh2prj7uvj3enpgvpir.apps.googleusercontent.com",
+              "client_type": 3
+            },
+            {
+              "client_id": "46312439935-tsg5eaqle5qg0k1nr6n1bsacua6u9dpm.apps.googleusercontent.com",
+              "client_type": 2,
+              "ios_info": {
+                "bundle_id": "com.example.gymTracker"
+              }
+            }
+          ]
         }
       }
     }

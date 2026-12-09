@@ -1,14 +1,10 @@
-import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
-import 'package:shared_preferences/shared_preferences.dart';
-import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:firebase_auth/firebase_auth.dart';
 import 'package:fl_chart/fl_chart.dart';
+import '../models/workout.dart';
+import '../services/workout_history_service.dart';
 import '../theme/gym_theme.dart';
-
-typedef WorkoutRecord = Map<String, dynamic>;
 
 class ProgressView extends StatefulWidget {
   const ProgressView({super.key});
@@ -19,7 +15,7 @@ class ProgressView extends StatefulWidget {
 
 class _ProgressViewState extends State<ProgressView> {
   bool _isLoading = true;
-  List<dynamic> _history = [];
+  List<WorkoutSession> _history = [];
   List<FlSpot> _chartData = [];
   double _maxVolume = 100;
   double _weeklyTotalVolume = 0;
@@ -32,90 +28,47 @@ class _ProgressViewState extends State<ProgressView> {
 
   Future<void> _syncAndLoadHistory() async {
     try {
-      final user = FirebaseAuth.instance.currentUser;
-      if (user == null) {
-        if (mounted) setState(() => _isLoading = false);
-        return;
-      }
-
-      final uid = user.uid;
-      final prefs = await SharedPreferences.getInstance();
-
-      try {
-        final snapshot = await FirebaseFirestore.instance
-            .collection('workout_history')
-            .where('userUid', isEqualTo: uid)
-            .get();
-
-        List<dynamic> cloudHistory = snapshot.docs.map((doc) {
-          var data = doc.data();
-          data['docId'] = doc.id;
-          return data;
-        }).toList();
-
-        cloudHistory.sort((a, b) {
-          String dateA = a['dateIso'] ?? '';
-          String dateB = b['dateIso'] ?? '';
-          return dateB.compareTo(dateA);
+      // 1. Exibe imediatamente o histórico local (fonte primária offline-first)
+      final local = await WorkoutHistoryService.loadLocalHistory();
+      if (mounted) {
+        setState(() {
+          _history = local;
+          _calculateChartData();
+          _isLoading = false;
         });
-
-        await prefs.setString('workout_history_$uid', jsonEncode(cloudHistory));
-        _history = cloudHistory;
-      } catch (e) {
-        debugPrint('Modo offline: carregando histórico local. Erro: $e');
-        final String? localData = prefs.getString('workout_history_$uid');
-        if (localData != null) {
-          _history = jsonDecode(localData);
-        }
       }
 
-      _calculateChartData();
+      // 2. Faz merge bidirecional com o Firestore sem apagar treinos offline
+      final merged = await WorkoutHistoryService.syncAndLoadHistory();
+      if (mounted) {
+        setState(() {
+          _history = merged;
+          _calculateChartData();
+          _isLoading = false;
+        });
+      }
     } catch (e) {
       debugPrint('Erro ao carregar histórico: $e');
-    } finally {
       if (mounted) setState(() => _isLoading = false);
     }
   }
 
   void _calculateChartData() {
     final now = DateTime.now();
-    List<FlSpot> spots = [];
+    final List<FlSpot> spots = [];
     double maxVol = 0;
     double totalWeek = 0;
 
     for (int i = 6; i >= 0; i--) {
-      DateTime targetDate = now.subtract(Duration(days: i));
-      String targetDateStr =
-          '${targetDate.year}-${targetDate.month.toString().padLeft(2, '0')}-${targetDate.day.toString().padLeft(2, '0')}';
-
+      final DateTime targetDate = now.subtract(Duration(days: i));
       double dailyVolume = 0;
 
-      for (var workout in _history) {
-        if (workout is! Map) continue;
-
-        String wDateIso = workout['dateIso']?.toString() ?? '';
-        if (wDateIso.isEmpty) continue;
-
-        DateTime? wDate = DateTime.tryParse(wDateIso);
-        if (wDate != null) {
-          String wDateStr =
-              '${wDate.year}-${wDate.month.toString().padLeft(2, '0')}-${wDate.day.toString().padLeft(2, '0')}';
-
-          if (wDateStr == targetDateStr && workout['exercises'] is List) {
-            for (var ex in workout['exercises']) {
-              if (ex['sets'] is List) {
-                for (var set in ex['sets']) {
-                  if (set['isCompleted'] == true || set['isCompleted'] == 'true') {
-                    double weight =
-                        double.tryParse(set['weight']?.toString() ?? '0') ?? 0;
-                    double reps =
-                        double.tryParse(set['reps']?.toString() ?? '0') ?? 0;
-                    dailyVolume += (weight * reps);
-                  }
-                }
-              }
-            }
-          }
+      for (final workout in _history) {
+        final wDate = workout.localDate;
+        if (wDate.year == targetDate.year &&
+            wDate.month == targetDate.month &&
+            wDate.day == targetDate.day) {
+          dailyVolume += workout.totalVolume;
         }
       }
 
@@ -182,7 +135,8 @@ class _ProgressViewState extends State<ProgressView> {
                       ),
                       child: const Text(
                         'Manter',
-                        style: TextStyle(fontWeight: FontWeight.w800, fontSize: 14),
+                        style: TextStyle(
+                            fontWeight: FontWeight.w800, fontSize: 14),
                       ),
                     ),
                   ),
@@ -222,9 +176,7 @@ class _ProgressViewState extends State<ProgressView> {
 
   Future<void> _deleteWorkout(int index) async {
     HapticFeedback.lightImpact();
-    final WorkoutRecord deletedWorkout =
-        WorkoutRecord.from(_history[index] as Map);
-    final String? docId = deletedWorkout['docId']?.toString();
+    final WorkoutSession deletedWorkout = _history[index];
 
     setState(() {
       _history.removeAt(index);
@@ -232,60 +184,45 @@ class _ProgressViewState extends State<ProgressView> {
     });
 
     try {
-      final user = FirebaseAuth.instance.currentUser;
-      final uid = user?.uid ?? 'default';
+      await WorkoutHistoryService.deleteWorkout(
+        deletedWorkout.id,
+        uid: deletedWorkout.userUid,
+      );
 
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setString('workout_history_$uid', jsonEncode(_history));
-
-      if (docId != null && docId.isNotEmpty) {
-        await FirebaseFirestore.instance
-            .collection('workout_history')
-            .doc(docId)
-            .delete();
-      }
-
-      if (mounted) {
-        ScaffoldMessenger.of(context).clearSnackBars();
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: const Text('Treino apagado do histórico.'),
-            duration: const Duration(seconds: 5),
-            action: SnackBarAction(
-              label: 'Desfazer',
-              onPressed: () => _restoreDeletedWorkout(index, deletedWorkout),
-            ),
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).clearSnackBars();
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: const Text('Treino apagado do histórico.'),
+          duration: const Duration(seconds: 5),
+          action: SnackBarAction(
+            label: 'Desfazer',
+            onPressed: () => _restoreDeletedWorkout(index, deletedWorkout),
           ),
-        );
-      }
+        ),
+      );
     } catch (e) {
       debugPrint('Erro ao apagar treino: $e');
     }
   }
 
   Future<void> _restoreDeletedWorkout(
-      int originalIndex, WorkoutRecord workoutToRestore) async {
+      int originalIndex, WorkoutSession workoutToRestore) async {
     try {
-      final user = FirebaseAuth.instance.currentUser;
-      final uid = user?.uid ?? 'default';
-
-      final WorkoutRecord firestoreData = WorkoutRecord.from(workoutToRestore);
-      firestoreData.remove('docId');
-
-      final docRef = await FirebaseFirestore.instance
-          .collection('workout_history')
-          .add(firestoreData);
-      workoutToRestore['docId'] = docRef.id;
+      await WorkoutHistoryService.restoreWorkout(workoutToRestore);
 
       if (!mounted) return;
       setState(() {
         final safeIndex = originalIndex.clamp(0, _history.length);
-        _history.insert(safeIndex, workoutToRestore);
+        _history.insert(
+          safeIndex,
+          workoutToRestore.copyWith(
+            updatedAtUtc: DateTime.now().toUtc(),
+            isSynced: false,
+          ),
+        );
         _calculateChartData();
       });
-
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setString('workout_history_$uid', jsonEncode(_history));
 
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
@@ -299,11 +236,19 @@ class _ProgressViewState extends State<ProgressView> {
     }
   }
 
-  String _formatDate(String? dateIso) {
-    if (dateIso == null || dateIso.isEmpty) return 'Data indisponível';
-    final d = DateTime.tryParse(dateIso);
-    if (d == null) return 'Data inválida';
+  String _formatDate(DateTime date) {
+    final d = date.toLocal();
     return '${d.day.toString().padLeft(2, '0')}/${d.month.toString().padLeft(2, '0')}/${d.year}';
+  }
+
+  String _formatWeight(double weight) {
+    if (weight == weight.roundToDouble()) {
+      return weight.toInt().toString();
+    }
+    return weight
+        .toStringAsFixed(2)
+        .replaceFirst(RegExp(r'0+$'), '')
+        .replaceFirst(RegExp(r'\.$'), '');
   }
 
   String _formatVolume(double volume) {
@@ -313,8 +258,9 @@ class _ProgressViewState extends State<ProgressView> {
     return '${volume.round()} kg';
   }
 
-  List<Widget> _buildWorkoutDetails(GymColors c, dynamic exercisesData) {
-    if (exercisesData is! List || exercisesData.isEmpty) {
+  List<Widget> _buildWorkoutDetails(
+      GymColors c, List<ExerciseLog> exercisesData) {
+    if (exercisesData.isEmpty) {
       return [
         Padding(
           padding: const EdgeInsets.all(8.0),
@@ -327,17 +273,7 @@ class _ProgressViewState extends State<ProgressView> {
     }
 
     return exercisesData.map((ex) {
-      if (ex is! Map) return const SizedBox.shrink();
-
-      final String exName = ex['name']?.toString() ?? 'Exercício';
-      final List sets = ex['sets'] is List ? ex['sets'] as List : [];
-
-      final completedSets = sets
-          .where((s) =>
-              s is Map &&
-              (s['isCompleted'] == true || s['isCompleted'] == 'true'))
-          .toList();
-
+      final completedSets = ex.sets.where((s) => s.isCompleted).toList();
       if (completedSets.isEmpty) return const SizedBox.shrink();
 
       return Padding(
@@ -346,7 +282,7 @@ class _ProgressViewState extends State<ProgressView> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
-              exName,
+              ex.name,
               style: TextStyle(
                 color: c.accent,
                 fontWeight: FontWeight.w700,
@@ -356,11 +292,10 @@ class _ProgressViewState extends State<ProgressView> {
             const SizedBox(height: 8),
             ...completedSets.asMap().entries.map((entry) {
               final setIndex = entry.key;
-              final setData = entry.value as Map;
+              final setData = entry.value;
 
-              final String weight =
-                  (setData['weight']?.toString() ?? '0').replaceAll('.0', '');
-              final String reps = setData['reps']?.toString() ?? '0';
+              final String weight = _formatWeight(setData.weight);
+              final String reps = setData.reps.toString();
 
               return Padding(
                 padding: const EdgeInsets.only(left: 10, bottom: 6),
@@ -433,6 +368,7 @@ class _ProgressViewState extends State<ProgressView> {
   @override
   Widget build(BuildContext context) {
     final c = context.gym;
+    final double bottomInset = MediaQuery.of(context).padding.bottom;
 
     if (_isLoading) {
       return Scaffold(
@@ -483,190 +419,195 @@ class _ProgressViewState extends State<ProgressView> {
                               const SizedBox(height: 16),
 
                               // --- GRÁFICO DE VOLUME SEMANAL ---
-                              Container(
-                                height: 240,
+                              GymSurfaceCard(
+                                borderRadius: 24,
                                 padding: const EdgeInsets.all(20),
-                                decoration: BoxDecoration(
-                                  color: c.surfacePrimary,
-                                  borderRadius: BorderRadius.circular(24),
-                                  border: Border.all(color: c.borderSubtle),
-                                ),
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Row(
-                                      mainAxisAlignment:
-                                          MainAxisAlignment.spaceBetween,
-                                      children: [
-                                        Row(
-                                          children: [
-                                            Icon(LucideIcons.trendingUp,
-                                                color: c.accent, size: 18),
-                                            const SizedBox(width: 8),
-                                            Text(
-                                              'Volume dos últimos 7 dias',
-                                              style: TextStyle(
-                                                color: c.textSecondary,
-                                                fontWeight: FontWeight.w700,
-                                                fontSize: 13,
+                                child: SizedBox(
+                                  height: 200,
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Row(
+                                        mainAxisAlignment:
+                                            MainAxisAlignment.spaceBetween,
+                                        children: [
+                                          Row(
+                                            children: [
+                                              Icon(LucideIcons.trendingUp,
+                                                  color: c.accent, size: 18),
+                                              const SizedBox(width: 8),
+                                              Text(
+                                                'Volume dos últimos 7 dias',
+                                                style: TextStyle(
+                                                  color: c.textSecondary,
+                                                  fontWeight: FontWeight.w700,
+                                                  fontSize: 13,
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                          Container(
+                                            padding: const EdgeInsets.symmetric(
+                                                horizontal: 10, vertical: 4),
+                                            decoration: BoxDecoration(
+                                              color: c.accentSoft,
+                                              borderRadius:
+                                                  BorderRadius.circular(8),
+                                            ),
+                                            child: Text(
+                                              _formatVolume(_weeklyTotalVolume),
+                                              style: GymTheme.tabular(
+                                                TextStyle(
+                                                  color: c.accent,
+                                                  fontSize: 12,
+                                                  fontWeight: FontWeight.w800,
+                                                ),
                                               ),
                                             ),
-                                          ],
-                                        ),
-                                        Container(
-                                          padding: const EdgeInsets.symmetric(
-                                              horizontal: 10, vertical: 4),
-                                          decoration: BoxDecoration(
-                                            color: c.accentSoft,
-                                            borderRadius:
-                                                BorderRadius.circular(8),
                                           ),
-                                          child: Text(
-                                            _formatVolume(_weeklyTotalVolume),
-                                            style: GymTheme.tabular(
-                                              TextStyle(
-                                                color: c.accent,
-                                                fontSize: 12,
-                                                fontWeight: FontWeight.w800,
+                                        ],
+                                      ),
+                                      const SizedBox(height: 20),
+                                      Expanded(
+                                        child: LineChart(
+                                          LineChartData(
+                                            gridData: FlGridData(
+                                              show: true,
+                                              drawVerticalLine: false,
+                                              getDrawingHorizontalLine:
+                                                  (value) => FlLine(
+                                                color: c.borderSubtle,
+                                                strokeWidth: 1,
                                               ),
                                             ),
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                    const SizedBox(height: 20),
-                                    Expanded(
-                                      child: LineChart(
-                                        LineChartData(
-                                          gridData: FlGridData(
-                                            show: true,
-                                            drawVerticalLine: false,
-                                            getDrawingHorizontalLine: (value) =>
-                                                FlLine(
-                                              color: c.borderSubtle,
-                                              strokeWidth: 1,
-                                            ),
-                                          ),
-                                          lineTouchData: LineTouchData(
-                                            touchTooltipData:
-                                                LineTouchTooltipData(
-                                              getTooltipItems: (spots) {
-                                                return spots.map((spot) {
-                                                  return LineTooltipItem(
-                                                    '${spot.y.round()} kg',
-                                                    GymTheme.tabular(
-                                                      TextStyle(
-                                                        color: c.onAccent,
-                                                        fontWeight:
-                                                            FontWeight.w800,
-                                                        fontSize: 12,
+                                            lineTouchData: LineTouchData(
+                                              touchTooltipData:
+                                                  LineTouchTooltipData(
+                                                getTooltipItems: (spots) {
+                                                  return spots.map((spot) {
+                                                    return LineTooltipItem(
+                                                      '${spot.y.round()} kg',
+                                                      GymTheme.tabular(
+                                                        TextStyle(
+                                                          color: c.onAccent,
+                                                          fontWeight:
+                                                              FontWeight.w800,
+                                                          fontSize: 12,
+                                                        ),
                                                       ),
-                                                    ),
-                                                  );
-                                                }).toList();
-                                              },
+                                                    );
+                                                  }).toList();
+                                                },
+                                              ),
                                             ),
-                                          ),
-                                          titlesData: FlTitlesData(
-                                            show: true,
-                                            rightTitles: const AxisTitles(
-                                              sideTitles:
-                                                  SideTitles(showTitles: false),
-                                            ),
-                                            topTitles: const AxisTitles(
-                                              sideTitles:
-                                                  SideTitles(showTitles: false),
-                                            ),
-                                            leftTitles: const AxisTitles(
-                                              sideTitles:
-                                                  SideTitles(showTitles: false),
-                                            ),
-                                            bottomTitles: AxisTitles(
-                                              sideTitles: SideTitles(
-                                                showTitles: true,
-                                                interval: 1, // Evita dias repetidos em telas largas
-                                                reservedSize: 28,
-                                                getTitlesWidget: (value, meta) {
-                                                  if (value !=
-                                                      value.roundToDouble()) {
-                                                    return const SizedBox.shrink();
-                                                  }
-                                                  final int idx = value.toInt();
-                                                  if (idx < 0 || idx > 6) {
-                                                    return const SizedBox.shrink();
-                                                  }
-                                                  final date = DateTime.now()
-                                                      .subtract(Duration(
-                                                          days: 6 - idx));
-                                                  const days = [
-                                                    'Dom',
-                                                    'Seg',
-                                                    'Ter',
-                                                    'Qua',
-                                                    'Qui',
-                                                    'Sex',
-                                                    'Sáb'
-                                                  ];
-                                                  final bool isToday = idx == 6;
+                                            titlesData: FlTitlesData(
+                                              show: true,
+                                              rightTitles: const AxisTitles(
+                                                sideTitles: SideTitles(
+                                                    showTitles: false),
+                                              ),
+                                              topTitles: const AxisTitles(
+                                                sideTitles: SideTitles(
+                                                    showTitles: false),
+                                              ),
+                                              leftTitles: const AxisTitles(
+                                                sideTitles: SideTitles(
+                                                    showTitles: false),
+                                              ),
+                                              bottomTitles: AxisTitles(
+                                                sideTitles: SideTitles(
+                                                  showTitles: true,
+                                                  interval: 1,
+                                                  reservedSize: 28,
+                                                  getTitlesWidget:
+                                                      (value, meta) {
+                                                    if (value !=
+                                                        value.roundToDouble()) {
+                                                      return const SizedBox
+                                                          .shrink();
+                                                    }
+                                                    final int idx =
+                                                        value.toInt();
+                                                    if (idx < 0 || idx > 6) {
+                                                      return const SizedBox
+                                                          .shrink();
+                                                    }
+                                                    final date = DateTime.now()
+                                                        .subtract(Duration(
+                                                            days: 6 - idx));
+                                                    const days = [
+                                                      'Dom',
+                                                      'Seg',
+                                                      'Ter',
+                                                      'Qua',
+                                                      'Qui',
+                                                      'Sex',
+                                                      'Sáb'
+                                                    ];
+                                                    final bool isToday =
+                                                        idx == 6;
 
-                                                  return SideTitleWidget(
-                                                    axisSide: meta.axisSide,
-                                                    space: 8,
-                                                    child: Text(
-                                                      days[date.weekday % 7],
-                                                      style: TextStyle(
-                                                        color: isToday
-                                                            ? c.textPrimary
-                                                            : c.textSecondary,
-                                                        fontSize: 12,
-                                                        fontWeight: isToday
-                                                            ? FontWeight.w800
-                                                            : FontWeight.w600,
+                                                    return SideTitleWidget(
+                                                      axisSide: meta.axisSide,
+                                                      space: 8,
+                                                      child: Text(
+                                                        days[date.weekday % 7],
+                                                        style: TextStyle(
+                                                          color: isToday
+                                                              ? c.textPrimary
+                                                              : c.textSecondary,
+                                                          fontSize: 12,
+                                                          fontWeight: isToday
+                                                              ? FontWeight.w800
+                                                              : FontWeight.w600,
+                                                        ),
                                                       ),
-                                                    ),
-                                                  );
-                                                },
+                                                    );
+                                                  },
+                                                ),
                                               ),
                                             ),
+                                            borderData:
+                                                FlBorderData(show: false),
+                                            minX: 0,
+                                            maxX: 6,
+                                            minY: 0,
+                                            maxY: _maxVolume,
+                                            lineBarsData: [
+                                              LineChartBarData(
+                                                spots: _chartData,
+                                                isCurved: true,
+                                                preventCurveOverShooting: true,
+                                                color: c.accent,
+                                                barWidth: 3.5,
+                                                isStrokeCapRound: true,
+                                                dotData: FlDotData(
+                                                  show: _weeklyTotalVolume > 0,
+                                                  getDotPainter: (spot, percent,
+                                                      barData, index) {
+                                                    return FlDotCirclePainter(
+                                                      radius:
+                                                          spot.y > 0 ? 4 : 0,
+                                                      color: c.accent,
+                                                      strokeWidth: 2,
+                                                      strokeColor:
+                                                          c.surfacePrimary,
+                                                    );
+                                                  },
+                                                ),
+                                                belowBarData: BarAreaData(
+                                                  show: true,
+                                                  color: c.accent
+                                                      .withOpacity(0.14),
+                                                ),
+                                              ),
+                                            ],
                                           ),
-                                          borderData: FlBorderData(show: false),
-                                          minX: 0,
-                                          maxX: 6,
-                                          minY: 0,
-                                          maxY: _maxVolume,
-                                          lineBarsData: [
-                                            LineChartBarData(
-                                              spots: _chartData,
-                                              isCurved: true,
-                                              preventCurveOverShooting: true,
-                                              color: c.accent,
-                                              barWidth: 3.5,
-                                              isStrokeCapRound: true,
-                                              dotData: FlDotData(
-                                                show: _weeklyTotalVolume > 0,
-                                                getDotPainter: (spot, percent,
-                                                    barData, index) {
-                                                  return FlDotCirclePainter(
-                                                    radius:
-                                                        spot.y > 0 ? 4 : 0,
-                                                    color: c.accent,
-                                                    strokeWidth: 2,
-                                                    strokeColor:
-                                                        c.surfacePrimary,
-                                                  );
-                                                },
-                                              ),
-                                              belowBarData: BarAreaData(
-                                                show: true,
-                                                color:
-                                                    c.accent.withOpacity(0.14),
-                                              ),
-                                            ),
-                                          ],
                                         ),
                                       ),
-                                    ),
-                                  ],
+                                    ],
+                                  ),
                                 ),
                               ),
 
@@ -706,7 +647,8 @@ class _ProgressViewState extends State<ProgressView> {
                       hasScrollBody: false,
                       child: Center(
                         child: Padding(
-                          padding: const EdgeInsets.all(32),
+                          padding:
+                              EdgeInsets.fromLTRB(32, 32, 32, bottomInset + 32),
                           child: Column(
                             mainAxisAlignment: MainAxisAlignment.center,
                             children: [
@@ -754,34 +696,23 @@ class _ProgressViewState extends State<ProgressView> {
                         horizontalPad,
                         0,
                         horizontalPad,
-                        28,
+                        bottomInset + 24,
                       ),
                       sliver: SliverList(
                         delegate: SliverChildBuilderDelegate(
                           (context, index) {
                             final workout = _history[index];
-                            final String wName =
-                                workout['name']?.toString() ?? 'Treino';
-                            final String wDate =
-                                _formatDate(workout['dateIso']?.toString());
-                            final int? calories = int.tryParse(
-                                workout['calories']?.toString() ?? '');
-
-                            int exercisesCount = 0;
-                            if (workout['exercises'] is List) {
-                              exercisesCount =
-                                  (workout['exercises'] as List).length;
-                            }
-
-                            final itemKey = ValueKey(workout['docId'] ??
-                                '${workout['dateIso']}_$index');
+                            final String wName = workout.name;
+                            final String wDate = _formatDate(workout.localDate);
+                            final int calories = workout.calories;
+                            final int exercisesCount = workout.exercises.length;
 
                             return Center(
                               child: ConstrainedBox(
                                 constraints:
                                     const BoxConstraints(maxWidth: 820),
                                 child: Dismissible(
-                                  key: itemKey,
+                                  key: ValueKey(workout.id),
                                   direction: DismissDirection.endToStart,
                                   confirmDismiss: (direction) async {
                                     return await _confirmDeleteWorkoutDialog(
@@ -859,8 +790,7 @@ class _ProgressViewState extends State<ProgressView> {
                                                           fontSize: 13,
                                                         ),
                                                       ),
-                                                      if (calories != null &&
-                                                          calories > 0)
+                                                      if (calories > 0)
                                                         Row(
                                                           mainAxisSize:
                                                               MainAxisSize.min,
@@ -895,20 +825,43 @@ class _ProgressViewState extends State<ProgressView> {
                                               ),
                                             ),
                                             const SizedBox(width: 8),
-                                            Text(
-                                              wDate,
-                                              style: GymTheme.tabular(
-                                                TextStyle(
-                                                  color: c.textSecondary,
-                                                  fontSize: 13,
-                                                  fontWeight: FontWeight.w600,
+                                            Column(
+                                              crossAxisAlignment:
+                                                  CrossAxisAlignment.end,
+                                              mainAxisSize: MainAxisSize.min,
+                                              children: [
+                                                Text(
+                                                  wDate,
+                                                  style: GymTheme.tabular(
+                                                    TextStyle(
+                                                      color: c.textSecondary,
+                                                      fontSize: 13,
+                                                      fontWeight:
+                                                          FontWeight.w600,
+                                                    ),
+                                                  ),
                                                 ),
-                                              ),
+                                                if (!workout.isSynced)
+                                                  Padding(
+                                                    padding:
+                                                        const EdgeInsets.only(
+                                                            top: 3),
+                                                    child: Tooltip(
+                                                      message:
+                                                          'Aguardando sincronização com a nuvem',
+                                                      child: Icon(
+                                                        Icons.cloud_off_rounded,
+                                                        size: 14,
+                                                        color: c.textSecondary,
+                                                      ),
+                                                    ),
+                                                  ),
+                                              ],
                                             ),
                                           ],
                                         ),
                                         children: _buildWorkoutDetails(
-                                            c, workout['exercises']),
+                                            c, workout.exercises),
                                       ),
                                     ),
                                   ),
