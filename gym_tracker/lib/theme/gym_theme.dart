@@ -482,3 +482,287 @@ class GymGlassCapsule extends StatelessWidget {
     );
   }
 }
+
+/// Botão principal flutuante em Liquid Glass (cápsula azul translúcida + brilho especular)
+/// Ideal para ações flutuantes (ex: "Iniciar treino") sobre listas roláveis.
+class GymGlassButton extends StatelessWidget {
+  final VoidCallback? onPressed;
+  final IconData? icon;
+  final String label;
+  final bool isLoading;
+  final Color? tintColor;
+
+  const GymGlassButton({
+    super.key,
+    required this.onPressed,
+    required this.label,
+    this.icon,
+    this.isLoading = false,
+    this.tintColor,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.gym;
+    final bool highContrast = MediaQuery.highContrastOf(context);
+    final Color baseTint = tintColor ?? (c.isDark ? const Color(0xFF0071EB) : c.accent);
+    final BorderRadius radius = BorderRadius.circular(28);
+
+    final Widget content = Row(
+      mainAxisAlignment: MainAxisAlignment.center,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (isLoading) ...[
+          SizedBox(
+            width: 18,
+            height: 18,
+            child: CircularProgressIndicator(
+              color: c.onAccent,
+              strokeWidth: 2,
+            ),
+          ),
+          const SizedBox(width: 10),
+        ] else if (icon != null) ...[
+          Icon(icon, color: c.onAccent, size: 19),
+          const SizedBox(width: 8),
+        ],
+        Flexible(
+          child: Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              color: c.onAccent,
+              fontSize: 16,
+              fontWeight: FontWeight.w700,
+              letterSpacing: -0.2,
+            ),
+          ),
+        ),
+      ],
+    );
+
+    final Widget inner = Container(
+      height: 52,
+      padding: const EdgeInsets.symmetric(horizontal: 22),
+      alignment: Alignment.center,
+      decoration: BoxDecoration(
+        borderRadius: radius,
+        gradient: highContrast
+            ? null
+            : LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: [
+                  baseTint.withOpacity(0.90),
+                  baseTint.withOpacity(0.76),
+                ],
+              ),
+        color: highContrast ? baseTint : null,
+        border: Border.all(
+          color: highContrast
+              ? Colors.white.withOpacity(0.5)
+              : Colors.white.withOpacity(c.isDark ? 0.34 : 0.60),
+          width: 1.0,
+        ),
+      ),
+      child: content,
+    );
+
+    return Container(
+      decoration: BoxDecoration(
+        borderRadius: radius,
+        boxShadow: [
+          BoxShadow(
+            color: baseTint.withOpacity(c.isDark ? 0.38 : 0.28),
+            blurRadius: 22,
+            spreadRadius: -4,
+            offset: const Offset(0, 10),
+          ),
+        ],
+      ),
+      child: ClipRRect(
+        borderRadius: radius,
+        child: highContrast
+            ? Material(
+                color: Colors.transparent,
+                child: InkWell(
+                  onTap: isLoading ? null : onPressed,
+                  borderRadius: radius,
+                  child: inner,
+                ),
+              )
+            : BackdropFilter(
+                filter: ImageFilter.blur(sigmaX: 24, sigmaY: 24),
+                child: Material(
+                  color: Colors.transparent,
+                  child: InkWell(
+                    onTap: isLoading ? null : onPressed,
+                    borderRadius: radius,
+                    child: inner,
+                  ),
+                ),
+              ),
+      ),
+    );
+  }
+}
+
+/// Botão circular de ícone em Liquid Glass (alvo >= 44x44 pt) para topos e controles flutuantes
+class GymGlassIconButton extends StatelessWidget {
+  final VoidCallback onPressed;
+  final IconData icon;
+  final String tooltip;
+  final Color? iconColor;
+  final double size;
+
+  const GymGlassIconButton({
+    super.key,
+    required this.onPressed,
+    required this.icon,
+    required this.tooltip,
+    this.iconColor,
+    this.size = 44,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.gym;
+    final bool highContrast = MediaQuery.highContrastOf(context);
+    final BorderRadius radius = BorderRadius.circular(size / 2);
+
+    final Widget box = Container(
+      width: size,
+      height: size,
+      alignment: Alignment.center,
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        color: highContrast ? c.surfacePrimary : null,
+        gradient: highContrast
+            ? null
+            : LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: c.isDark
+                    ? [
+                        const Color(0x663A3A40),
+                        const Color(0x4D1C1C20),
+                      ]
+                    : [
+                        const Color(0xCCFFFFFF),
+                        const Color(0x99F2F2F7),
+                      ],
+              ),
+        border: Border.all(
+          color: highContrast
+              ? c.borderSubtle
+              : (c.isDark
+                  ? Colors.white.withOpacity(0.22)
+                  : Colors.white.withOpacity(0.85)),
+          width: 1.0,
+        ),
+      ),
+      child: Icon(icon, color: iconColor ?? c.accent, size: 21),
+    );
+
+    return Tooltip(
+      message: tooltip,
+      child: Semantics(
+        button: true,
+        label: tooltip,
+        child: ClipRRect(
+          borderRadius: radius,
+          child: highContrast
+              ? Material(
+                  color: Colors.transparent,
+                  child: InkWell(
+                    onTap: onPressed,
+                    customBorder: const CircleBorder(),
+                    child: box,
+                  ),
+                )
+              : BackdropFilter(
+                  filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
+                  child: Material(
+                    color: Colors.transparent,
+                    child: InkWell(
+                      onTap: onPressed,
+                      customBorder: const CircleBorder(),
+                      child: box,
+                    ),
+                  ),
+                ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Card de conteúdo refinado (sem blur pesado, seguindo a separação conteúdo vs. Liquid Glass)
+/// Traz brilho especular sutil no topo e contraste garantido em Claro, Escuro e Alto Contraste.
+class GymSurfaceCard extends StatelessWidget {
+  final Widget child;
+  final EdgeInsetsGeometry padding;
+  final EdgeInsetsGeometry? margin;
+  final double borderRadius;
+  final double? width;
+
+  const GymSurfaceCard({
+    super.key,
+    required this.child,
+    this.padding = const EdgeInsets.all(18),
+    this.margin,
+    this.borderRadius = 22,
+    this.width,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.gym;
+    final bool highContrast = MediaQuery.highContrastOf(context);
+    final BorderRadius radius = BorderRadius.circular(borderRadius);
+
+    return Container(
+      width: width,
+      margin: margin,
+      padding: padding,
+      decoration: BoxDecoration(
+        borderRadius: radius,
+        color: highContrast ? c.surfacePrimary : null,
+        gradient: highContrast
+            ? null
+            : LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: c.isDark
+                    ? const [
+                        Color(0xFF232327),
+                        Color(0xFF1A1A1D),
+                      ]
+                    : const [
+                        Color(0xFFFFFFFF),
+                        Color(0xFFF9F9FC),
+                      ],
+              ),
+        border: Border.all(
+          color: highContrast
+              ? c.borderSubtle
+              : (c.isDark
+                  ? Colors.white.withOpacity(0.11)
+                  : Colors.black.withOpacity(0.06)),
+          width: 1.0,
+        ),
+        boxShadow: c.isDark
+            ? null
+            : [
+                BoxShadow(
+                  color: Colors.black.withOpacity(0.04),
+                  blurRadius: 16,
+                  offset: const Offset(0, 6),
+                ),
+              ],
+      ),
+      child: child,
+    );
+  }
+}

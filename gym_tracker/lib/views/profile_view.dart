@@ -897,13 +897,8 @@ class _ProfileViewState extends State<ProfileView> {
                       const SizedBox(height: 16),
 
                       // Card de Identidade
-                      Container(
+                      GymSurfaceCard(
                         padding: const EdgeInsets.all(18),
-                        decoration: BoxDecoration(
-                          color: c.surfacePrimary,
-                          borderRadius: BorderRadius.circular(22),
-                          border: Border.all(color: c.borderSubtle),
-                        ),
                         child: Row(
                           children: [
                             Container(
@@ -951,14 +946,9 @@ class _ProfileViewState extends State<ProfileView> {
                       // --- APARÊNCIA ---
                       _buildSectionTitle(c, 'Aparência'),
                       const SizedBox(height: 10),
-                      Container(
+                      GymSurfaceCard(
                         width: double.infinity,
                         padding: const EdgeInsets.all(16),
-                        decoration: BoxDecoration(
-                          color: c.surfacePrimary,
-                          borderRadius: BorderRadius.circular(22),
-                          border: Border.all(color: c.borderSubtle),
-                        ),
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
@@ -1031,13 +1021,8 @@ class _ProfileViewState extends State<ProfileView> {
                       // --- MÉTRICAS FÍSICAS E IMC ---
                       _buildSectionTitle(c, 'Métricas físicas e IMC'),
                       const SizedBox(height: 10),
-                      Container(
+                      GymSurfaceCard(
                         padding: const EdgeInsets.all(18),
-                        decoration: BoxDecoration(
-                          color: c.surfacePrimary,
-                          borderRadius: BorderRadius.circular(22),
-                          border: Border.all(color: c.borderSubtle),
-                        ),
                         child: Column(
                           children: [
                             Row(
@@ -1158,13 +1143,8 @@ class _ProfileViewState extends State<ProfileView> {
                       // --- ROTINA SEMANAL, FOTOS CRIPTOGRAFADAS E IA ---
                       _buildSectionTitle(c, 'Rotina semanal e avaliação IA'),
                       const SizedBox(height: 10),
-                      Container(
+                      GymSurfaceCard(
                         padding: const EdgeInsets.all(18),
-                        decoration: BoxDecoration(
-                          color: c.surfacePrimary,
-                          borderRadius: BorderRadius.circular(22),
-                          border: Border.all(color: c.borderSubtle),
-                        ),
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
@@ -1425,13 +1405,8 @@ class _ProfileViewState extends State<ProfileView> {
                       // --- INTELIGÊNCIA ARTIFICIAL ---
                       _buildSectionTitle(c, 'Inteligência Artificial'),
                       const SizedBox(height: 10),
-                      Container(
+                      GymSurfaceCard(
                         padding: const EdgeInsets.all(18),
-                        decoration: BoxDecoration(
-                          color: c.surfacePrimary,
-                          borderRadius: BorderRadius.circular(22),
-                          border: Border.all(color: c.borderSubtle),
-                        ),
                         child: TextField(
                           controller: _apiKeyCtrl,
                           obscureText: _obscureApiKey,
@@ -1483,13 +1458,8 @@ class _ProfileViewState extends State<ProfileView> {
                       // --- SOBRE O APLICATIVO E OTA ---
                       _buildSectionTitle(c, 'Sobre o aplicativo'),
                       const SizedBox(height: 10),
-                      Container(
+                      GymSurfaceCard(
                         padding: const EdgeInsets.all(16),
-                        decoration: BoxDecoration(
-                          color: c.surfacePrimary,
-                          borderRadius: BorderRadius.circular(22),
-                          border: Border.all(color: c.borderSubtle),
-                        ),
                         child: Column(
                           children: [
                             ListTile(

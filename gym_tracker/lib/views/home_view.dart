@@ -34,7 +34,7 @@ class _HomeViewState extends State<HomeView> {
   bool _hasSavedActiveSession = false;
 
   final List<String> _daysOfWeek = ['Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb', 'Dom'];
-  List<bool> _weekActivity = List.filled(7, false);
+  final List<bool> _weekActivity = List.filled(7, false);
 
   String _todayDayStr = '';
   String _todayWorkoutTitle = '';
@@ -498,17 +498,10 @@ class _HomeViewState extends State<HomeView> {
   Widget _buildTodayPlanCard(GymColors c) {
     final bool canStart = _hasWorkoutToday || _hasSavedActiveSession;
 
-    return Container(
+    return GymSurfaceCard(
       width: double.infinity,
       padding: const EdgeInsets.all(22),
-      decoration: BoxDecoration(
-        color: c.surfacePrimary,
-        borderRadius: BorderRadius.circular(24),
-        border: Border.all(
-          color: _hasSavedActiveSession ? c.accent.withOpacity(0.55) : c.borderSubtle,
-          width: _hasSavedActiveSession ? 1.5 : 1,
-        ),
-      ),
+      borderRadius: 24,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -568,22 +561,10 @@ class _HomeViewState extends State<HomeView> {
                   flex: 3,
                   child: SizedBox(
                     height: 48,
-                    child: ElevatedButton.icon(
+                    child: GymGlassButton(
                       onPressed: _startTodayWorkout,
-                      icon: Icon(LucideIcons.play, color: c.onAccent, size: 18),
-                      label: Text(
-                        _hasSavedActiveSession ? 'Retomar treino' : 'Iniciar treino',
-                        style: TextStyle(
-                          color: c.onAccent,
-                          fontSize: 15,
-                          fontWeight: FontWeight.w800,
-                        ),
-                      ),
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: c.accent,
-                        elevation: 0,
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-                      ),
+                      icon: LucideIcons.play,
+                      label: _hasSavedActiveSession ? 'Retomar treino' : 'Iniciar treino',
                     ),
                   ),
                 ),
@@ -639,13 +620,9 @@ class _HomeViewState extends State<HomeView> {
 
   /// Painel de Telemetria Diária: Calorias Ativas + Passos (Health Connect)
   Widget _buildEnergyAndHealthCard(GymColors c) {
-    return Container(
+    return GymSurfaceCard(
       padding: const EdgeInsets.all(20),
-      decoration: BoxDecoration(
-        color: c.surfacePrimary,
-        borderRadius: BorderRadius.circular(24),
-        border: Border.all(color: c.borderSubtle),
-      ),
+      borderRadius: 24,
       child: Column(
         children: [
           Row(
@@ -807,13 +784,9 @@ class _HomeViewState extends State<HomeView> {
     required String label,
   }) {
     return Expanded(
-      child: Container(
+      child: GymSurfaceCard(
         padding: const EdgeInsets.symmetric(vertical: 18, horizontal: 12),
-        decoration: BoxDecoration(
-          color: c.surfacePrimary,
-          borderRadius: BorderRadius.circular(20),
-          border: Border.all(color: c.borderSubtle),
-        ),
+        borderRadius: 20,
         child: Column(
           children: [
             Row(
@@ -853,13 +826,9 @@ class _HomeViewState extends State<HomeView> {
   Widget _buildWeeklyActivityCard(GymColors c) {
     final int todayIndex = DateTime.now().weekday - 1;
 
-    return Container(
+    return GymSurfaceCard(
       padding: const EdgeInsets.all(20),
-      decoration: BoxDecoration(
-        color: c.surfacePrimary,
-        borderRadius: BorderRadius.circular(24),
-        border: Border.all(color: c.borderSubtle),
-      ),
+      borderRadius: 24,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [

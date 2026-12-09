@@ -22,15 +22,25 @@ class _InitialAssessmentViewState extends State<InitialAssessmentView> {
   int _step = 0;
   bool _isSaving = false;
   bool _usePhotosInAi = false;
+  bool _hasSavedApiKey = false;
+  bool _obscureApiKey = true;
 
   final TextEditingController _ageCtrl = TextEditingController();
   final TextEditingController _weightCtrl = TextEditingController();
   final TextEditingController _heightCtrl = TextEditingController();
+  final TextEditingController _apiKeyCtrl = TextEditingController();
 
+  String _gender = 'Masculino';
   String _goal = 'Hipertrofia';
-  String _activityLevel = 'Sedentário';
+  String _activityLevel = 'Moderadamente ativo';
   final Set<String> _selectedDays = {'Seg', 'Qua', 'Sex'};
   List<DecryptedBodyPhoto> _photos = [];
+
+  static const List<String> _genders = [
+    'Masculino',
+    'Feminino',
+    'Outro',
+  ];
 
   static const List<String> _goals = [
     'Hipertrofia',
@@ -51,25 +61,44 @@ class _InitialAssessmentViewState extends State<InitialAssessmentView> {
     _ageCtrl.dispose();
     _weightCtrl.dispose();
     _heightCtrl.dispose();
+    _apiKeyCtrl.dispose();
     super.dispose();
   }
 
   Future<void> _loadExistingIfAny() async {
     final prefs = await SharedPreferences.getInstance();
-    _ageCtrl.text = prefs.getString('userAge') ?? '';
-    _weightCtrl.text = prefs.getString('userWeight') ?? '';
+    _ageCtrl.text = prefs.getString('userAge') ?? prefs.getString('age') ?? '';
+    _weightCtrl.text =
+        prefs.getString('userWeight') ?? prefs.getString('weight') ?? '';
     _heightCtrl.text = prefs.getString('userHeight') ?? '';
+
+    final savedGender = prefs.getString('userGender') ?? prefs.getString('gender');
+    if (savedGender != null && _genders.contains(savedGender)) {
+      _gender = savedGender;
+    }
+
+    final savedGoal = prefs.getString('userGoal');
+    if (savedGoal != null && _goals.contains(savedGoal)) {
+      _goal = savedGoal;
+    }
+
     final savedActivity = prefs.getString('userActivityLevel');
     if (savedActivity != null &&
         AiCoachService.activityLevels.contains(savedActivity)) {
       _activityLevel = savedActivity;
     }
+
     final savedDays = prefs.getStringList('userTrainingDays');
     if (savedDays != null && savedDays.isNotEmpty) {
       _selectedDays
         ..clear()
         ..addAll(savedDays);
     }
+
+    final existingKey = (prefs.getString('apiKey') ?? '').trim();
+    _apiKeyCtrl.text = existingKey;
+    _hasSavedApiKey = existingKey.isNotEmpty;
+
     final photos = await EncryptedPhotoService.loadDecryptedPhotos();
     if (mounted) {
       setState(() {
@@ -80,6 +109,7 @@ class _InitialAssessmentViewState extends State<InitialAssessmentView> {
   }
 
   Future<void> _pickEncryptedPhoto(ImageSource source) async {
+    HapticFeedback.selectionClick();
     final picker = ImagePicker();
     final XFile? file = await picker.pickImage(
       source: source,
@@ -103,6 +133,7 @@ class _InitialAssessmentViewState extends State<InitialAssessmentView> {
 
   Future<void> _finish({required bool generateWeekWithAi}) async {
     if (_isSaving) return;
+    FocusScope.of(context).unfocus();
     HapticFeedback.mediumImpact();
     setState(() => _isSaving = true);
 
@@ -114,6 +145,7 @@ class _InitialAssessmentViewState extends State<InitialAssessmentView> {
       final age = _ageCtrl.text.trim();
       final weight = _weightCtrl.text.trim().replaceAll(',', '.');
       final height = _heightCtrl.text.trim().replaceAll(',', '.');
+      final apiKey = _apiKeyCtrl.text.trim();
       final orderedDays = AiCoachService.weekDays
           .where((d) => _selectedDays.contains(d))
           .toList();
@@ -125,20 +157,27 @@ class _InitialAssessmentViewState extends State<InitialAssessmentView> {
 
       await prefs.setString('userAge', age);
       await prefs.setString('age', age);
+      await prefs.setString('userGender', _gender);
+      await prefs.setString('gender', _gender);
       await prefs.setString('userWeight', weight);
       await prefs.setString('weight', weight);
       await prefs.setString('userHeight', height);
       await prefs.setString('userActivityLevel', _activityLevel);
       await prefs.setString('userGoal', _goal);
       await prefs.setStringList('userTrainingDays', orderedDays);
+      if (apiKey.isNotEmpty) {
+        await prefs.setString('apiKey', apiKey);
+      }
       await prefs.setBool('assessment_done_$uid', true);
 
       if (user != null) {
         await FirebaseFirestore.instance.collection('users').doc(uid).set({
           'age': age,
+          'gender': _gender,
           'weight': weight,
           'height': height,
-          'bmi': bmi != null ? double.parse(bmi.value.toStringAsFixed(1)) : null,
+          'bmi':
+              bmi != null ? double.parse(bmi.value.toStringAsFixed(1)) : null,
           'activityLevel': _activityLevel,
           'goal': _goal,
           'trainingDays': orderedDays,
@@ -191,129 +230,146 @@ class _InitialAssessmentViewState extends State<InitialAssessmentView> {
       heightCm: double.tryParse(_heightCtrl.text.replaceAll(',', '.')),
     );
 
-    return Scaffold(
-      backgroundColor: c.bgCanvas,
-      body: SafeArea(
-        child: Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 640),
-            child: Column(
-              children: [
-                // Progresso do wizard
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(20, 16, 20, 8),
-                  child: Row(
-                    children: [
-                      if (_step > 0)
-                        IconButton(
-                          tooltip: 'Voltar etapa',
-                          icon: Icon(LucideIcons.arrowLeft, color: c.textPrimary),
-                          onPressed: () => setState(() => _step--),
-                        )
-                      else
-                        const SizedBox(width: 48),
-                      Expanded(
-                        child: ClipRRect(
-                          borderRadius: BorderRadius.circular(4),
-                          child: LinearProgressIndicator(
-                            value: (_step + 1) / 3,
-                            minHeight: 5,
-                            backgroundColor: c.surfaceElevated,
-                            valueColor: AlwaysStoppedAnimation<Color>(c.accent),
-                          ),
-                        ),
-                      ),
-                      TextButton(
-                        onPressed:
-                            _isSaving ? null : () => _finish(generateWeekWithAi: false),
-                        child: Text(
-                          'Pular',
-                          style: TextStyle(
-                            color: c.textSecondary,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-
-                Expanded(
-                  child: SingleChildScrollView(
-                    keyboardDismissBehavior:
-                        ScrollViewKeyboardDismissBehavior.onDrag,
-                    padding: const EdgeInsets.fromLTRB(24, 12, 24, 28),
-                    child: _step == 0
-                        ? _buildMetricsStep(c, bmi)
-                        : _step == 1
-                            ? _buildRoutineStep(c)
-                            : _buildEncryptedPhotosStep(c),
-                  ),
-                ),
-
-                GymGlassBar(
-                  padding: const EdgeInsets.fromLTRB(24, 12, 24, 20),
-                  child: _step < 2
-                      ? SizedBox(
-                          width: double.infinity,
-                          child: ElevatedButton.icon(
+    return GestureDetector(
+      onTap: () => FocusScope.of(context).unfocus(),
+      child: Scaffold(
+        backgroundColor: c.bgCanvas,
+        body: SafeArea(
+          bottom: false,
+          child: Column(
+            children: [
+              // Barra de progresso superior centralizada
+              Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 640),
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 14, 20, 8),
+                    child: Row(
+                      children: [
+                        if (_step > 0)
+                          GymGlassIconButton(
+                            tooltip: 'Voltar etapa',
+                            icon: LucideIcons.arrowLeft,
+                            iconColor: c.textPrimary,
                             onPressed: () {
-                              if (_step == 1 && _selectedDays.isEmpty) {
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  const SnackBar(
-                                    content: Text(
-                                      'Marque pelo menos 1 dia em que vai treinar.',
-                                    ),
-                                  ),
-                                );
-                                return;
-                              }
                               HapticFeedback.selectionClick();
-                              setState(() => _step++);
+                              setState(() => _step--);
                             },
-                            icon: const Icon(LucideIcons.arrowRight, size: 18),
-                            label: const Text('Continuar'),
-                            style: GymButtons.filled(c),
+                          )
+                        else
+                          const SizedBox(width: 44),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: ClipRRect(
+                            borderRadius: BorderRadius.circular(4),
+                            child: LinearProgressIndicator(
+                              value: (_step + 1) / 3,
+                              minHeight: 5,
+                              backgroundColor: c.surfaceElevated,
+                              valueColor:
+                                  AlwaysStoppedAnimation<Color>(c.accent),
+                            ),
                           ),
-                        )
-                      : Column(
-                          mainAxisSize: MainAxisSize.min,
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            ElevatedButton.icon(
-                              onPressed: _isSaving
-                                  ? null
-                                  : () => _finish(generateWeekWithAi: true),
-                              icon: _isSaving
-                                  ? SizedBox(
-                                      width: 18,
-                                      height: 18,
-                                      child: CircularProgressIndicator(
-                                        color: c.onAccent,
-                                        strokeWidth: 2,
-                                      ),
-                                    )
-                                  : const Icon(LucideIcons.sparkles, size: 18),
-                              label: Text(
-                                _isSaving
-                                    ? 'Montando sua semana...'
-                                    : 'Gerar semana completa com IA',
-                              ),
-                              style: GymButtons.filled(c),
-                            ),
-                            const SizedBox(height: 10),
-                            TextButton(
-                              onPressed: _isSaving
-                                  ? null
-                                  : () => _finish(generateWeekWithAi: false),
-                              style: GymButtons.gray(c),
-                              child: const Text('Apenas salvar perfil e entrar'),
-                            ),
-                          ],
                         ),
+                        const SizedBox(width: 8),
+                        TextButton(
+                          onPressed: _isSaving
+                              ? null
+                              : () => _finish(generateWeekWithAi: false),
+                          child: Text(
+                            'Pular',
+                            style: TextStyle(
+                              color: c.textSecondary,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
                 ),
-              ],
-            ),
+              ),
+
+              // Conteúdo da etapa atual
+              Expanded(
+                child: SingleChildScrollView(
+                  keyboardDismissBehavior:
+                      ScrollViewKeyboardDismissBehavior.onDrag,
+                  padding: const EdgeInsets.fromLTRB(24, 12, 24, 28),
+                  child: Center(
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 640),
+                      child: _step == 0
+                          ? _buildMetricsStep(c, bmi)
+                          : _step == 1
+                              ? _buildRoutineStep(c)
+                              : _buildEncryptedPhotosStep(c),
+                    ),
+                  ),
+                ),
+              ),
+
+              // Rodapé Liquid Glass em largura total (sem cortes laterais em desktop/tablet)
+              GymGlassBar(
+                padding: EdgeInsets.fromLTRB(
+                  24,
+                  12,
+                  24,
+                  MediaQuery.of(context).padding.bottom + 16,
+                ),
+                child: Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 640),
+                    child: _step < 2
+                        ? SizedBox(
+                            width: double.infinity,
+                            child: GymGlassButton(
+                              onPressed: () {
+                                if (_step == 1 && _selectedDays.isEmpty) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    const SnackBar(
+                                      content: Text(
+                                        'Marque pelo menos 1 dia em que vai treinar.',
+                                      ),
+                                    ),
+                                  );
+                                  return;
+                                }
+                                HapticFeedback.selectionClick();
+                                setState(() => _step++);
+                              },
+                              icon: LucideIcons.arrowRight,
+                              label: 'Continuar',
+                            ),
+                          )
+                        : Column(
+                            mainAxisSize: MainAxisSize.min,
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              GymGlassButton(
+                                onPressed: _isSaving
+                                    ? null
+                                    : () => _finish(generateWeekWithAi: true),
+                                isLoading: _isSaving,
+                                icon: LucideIcons.sparkles,
+                                label: _isSaving
+                                    ? 'Montando sua semana...'
+                                    : 'Gerar semana com IA',
+                              ),
+                              const SizedBox(height: 10),
+                              TextButton(
+                                onPressed: _isSaving
+                                    ? null
+                                    : () => _finish(generateWeekWithAi: false),
+                                style: GymButtons.gray(c),
+                                child: const Text('Salvar perfil e entrar'),
+                              ),
+                            ],
+                          ),
+                  ),
+                ),
+              ),
+            ],
           ),
         ),
       ),
@@ -330,17 +386,18 @@ class _InitialAssessmentViewState extends State<InitialAssessmentView> {
           'Usamos peso, altura e objetivo para calcular seu IMC e ajustar o volume de treino.',
           style: GymText.subhead(c),
         ),
-        const SizedBox(height: 22),
-        Container(
+        const SizedBox(height: 20),
+        GymSurfaceCard(
           padding: const EdgeInsets.all(18),
-          decoration: BoxDecoration(
-            color: c.surfacePrimary,
-            borderRadius: BorderRadius.circular(22),
-            border: Border.all(color: c.borderSubtle),
-          ),
           child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              _buildNumberField(c, _ageCtrl, 'Idade (anos)', LucideIcons.calendar),
+              _buildNumberField(
+                c,
+                _ageCtrl,
+                'Idade (anos)',
+                LucideIcons.calendar,
+              ),
               const SizedBox(height: 12),
               Row(
                 children: [
@@ -389,11 +446,37 @@ class _InitialAssessmentViewState extends State<InitialAssessmentView> {
                 ),
               ],
               const SizedBox(height: 16),
-              Align(
-                alignment: Alignment.centerLeft,
-                child: Text('Objetivo principal', style: GymText.footnote(c)),
+              Text('Gênero', style: GymText.footnote(c)),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: _genders.map((g) {
+                  final selected = _gender == g;
+                  return ChoiceChip(
+                    label: Text(
+                      g,
+                      style: TextStyle(
+                        color: selected ? c.onAccent : c.textPrimary,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    selected: selected,
+                    showCheckmark: false,
+                    selectedColor: c.accent,
+                    backgroundColor: c.bgCanvas,
+                    side: BorderSide(color: selected ? c.accent : c.borderSubtle),
+                    shape: const StadiumBorder(),
+                    onSelected: (_) {
+                      HapticFeedback.selectionClick();
+                      setState(() => _gender = g);
+                    },
+                  );
+                }).toList(),
               ),
-              const SizedBox(height: 10),
+              const SizedBox(height: 16),
+              Text('Objetivo principal', style: GymText.footnote(c)),
+              const SizedBox(height: 8),
               Wrap(
                 spacing: 8,
                 runSpacing: 8,
@@ -413,7 +496,10 @@ class _InitialAssessmentViewState extends State<InitialAssessmentView> {
                     backgroundColor: c.bgCanvas,
                     side: BorderSide(color: selected ? c.accent : c.borderSubtle),
                     shape: const StadiumBorder(),
-                    onSelected: (_) => setState(() => _goal = g),
+                    onSelected: (_) {
+                      HapticFeedback.selectionClick();
+                      setState(() => _goal = g);
+                    },
                   );
                 }).toList(),
               ),
@@ -434,14 +520,9 @@ class _InitialAssessmentViewState extends State<InitialAssessmentView> {
           'A IA monta a divisão semanal exata para os dias em que você vai à academia.',
           style: GymText.subhead(c),
         ),
-        const SizedBox(height: 22),
-        Container(
+        const SizedBox(height: 20),
+        GymSurfaceCard(
           padding: const EdgeInsets.all(18),
-          decoration: BoxDecoration(
-            color: c.surfacePrimary,
-            borderRadius: BorderRadius.circular(22),
-            border: Border.all(color: c.borderSubtle),
-          ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -453,7 +534,10 @@ class _InitialAssessmentViewState extends State<InitialAssessmentView> {
                   padding: const EdgeInsets.only(bottom: 8),
                   child: InkWell(
                     borderRadius: BorderRadius.circular(14),
-                    onTap: () => setState(() => _activityLevel = level),
+                    onTap: () {
+                      HapticFeedback.selectionClick();
+                      setState(() => _activityLevel = level);
+                    },
                     child: Container(
                       padding: const EdgeInsets.symmetric(
                           horizontal: 14, vertical: 12),
@@ -551,13 +635,8 @@ class _InitialAssessmentViewState extends State<InitialAssessmentView> {
           style: GymText.subhead(c),
         ),
         const SizedBox(height: 18),
-        Container(
-          padding: const EdgeInsets.all(16),
-          decoration: BoxDecoration(
-            color: c.surfacePrimary,
-            borderRadius: BorderRadius.circular(22),
-            border: Border.all(color: c.borderSubtle),
-          ),
+        GymSurfaceCard(
+          padding: const EdgeInsets.all(18),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -581,7 +660,7 @@ class _InitialAssessmentViewState extends State<InitialAssessmentView> {
                     child: TextButton.icon(
                       onPressed: () => _pickEncryptedPhoto(ImageSource.camera),
                       icon: const Icon(LucideIcons.camera, size: 18),
-                      label: const Text('Tirar foto'),
+                      label: const Text('Câmera'),
                       style: GymButtons.tinted(c),
                     ),
                   ),
@@ -622,10 +701,16 @@ class _InitialAssessmentViewState extends State<InitialAssessmentView> {
                             right: 4,
                             child: GestureDetector(
                               onTap: () async {
-                                await EncryptedPhotoService.removePhotoById(p.id);
+                                await EncryptedPhotoService.removePhotoById(
+                                    p.id);
                                 final updated = await EncryptedPhotoService
                                     .loadDecryptedPhotos();
-                                if (mounted) setState(() => _photos = updated);
+                                if (mounted) {
+                                  setState(() {
+                                    _photos = updated;
+                                    if (updated.isEmpty) _usePhotosInAi = false;
+                                  });
+                                }
                               },
                               child: Container(
                                 width: 26,
@@ -650,7 +735,6 @@ class _InitialAssessmentViewState extends State<InitialAssessmentView> {
                 const SizedBox(height: 12),
                 SwitchListTile.adaptive(
                   contentPadding: EdgeInsets.zero,
-                  activeColor: c.accent,
                   title: Text(
                     'Enviar fotos criptografadas para análise da IA',
                     style: GymText.footnote(c).copyWith(color: c.textPrimary),
@@ -662,6 +746,65 @@ class _InitialAssessmentViewState extends State<InitialAssessmentView> {
             ],
           ),
         ),
+
+        // Exibe o campo da chave Gemini só para contas novas sem chave salva
+        if (!_hasSavedApiKey) ...[
+          const SizedBox(height: 14),
+          GymSurfaceCard(
+            padding: const EdgeInsets.all(18),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Chave da API Gemini (Opcional)',
+                  style: GymText.headline(c).copyWith(fontSize: 15),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  'Cole agora para gerar sua semana imediatamente, ou configure depois na aba Perfil.',
+                  style: GymText.footnote(c),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: _apiKeyCtrl,
+                  obscureText: _obscureApiKey,
+                  style: GymText.callout(c),
+                  decoration: InputDecoration(
+                    labelText: 'Chave da API Gemini',
+                    labelStyle: GymText.footnote(c),
+                    prefixIcon: Icon(LucideIcons.key,
+                        color: c.textSecondary, size: 20),
+                    suffixIcon: IconButton(
+                      tooltip:
+                          _obscureApiKey ? 'Mostrar chave' : 'Ocultar chave',
+                      icon: Icon(
+                        _obscureApiKey ? LucideIcons.eye : LucideIcons.eyeOff,
+                        color: c.textSecondary,
+                        size: 20,
+                      ),
+                      onPressed: () =>
+                          setState(() => _obscureApiKey = !_obscureApiKey),
+                    ),
+                    filled: true,
+                    fillColor: c.bgCanvas,
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(14),
+                      borderSide: BorderSide(color: c.borderSubtle),
+                    ),
+                    enabledBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(14),
+                      borderSide: BorderSide(color: c.borderSubtle),
+                    ),
+                    focusedBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(14),
+                      borderSide: BorderSide(color: c.accent, width: 1.5),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
       ],
     );
   }

@@ -801,13 +801,10 @@ class _ProgressViewState extends State<ProgressView> {
                                   ),
                                   onDismissed: (direction) =>
                                       _deleteWorkout(index),
-                                  child: Container(
+                                  child: GymSurfaceCard(
                                     margin: const EdgeInsets.only(bottom: 14),
-                                    decoration: BoxDecoration(
-                                      color: c.surfacePrimary,
-                                      borderRadius: BorderRadius.circular(20),
-                                      border: Border.all(color: c.borderSubtle),
-                                    ),
+                                    padding: EdgeInsets.zero,
+                                    borderRadius: 20,
                                     child: Theme(
                                       data: Theme.of(context).copyWith(
                                           dividerColor: Colors.transparent),

@@ -14,6 +14,7 @@ class AppUpdateInfo {
   final String releaseNotes;
   final String downloadUrl;
   final String releaseUrl;
+  final String? errorMessage;
 
   const AppUpdateInfo({
     required this.hasUpdate,
@@ -22,13 +23,30 @@ class AppUpdateInfo {
     required this.releaseNotes,
     required this.downloadUrl,
     required this.releaseUrl,
+    this.errorMessage,
   });
+
+  factory AppUpdateInfo.error(String message) => AppUpdateInfo(
+        hasUpdate: false,
+        currentVersion: AppUpdateService.currentVersion,
+        latestVersion: AppUpdateService.currentVersion,
+        releaseNotes: '',
+        downloadUrl: '',
+        releaseUrl: '',
+        errorMessage: message,
+      );
 }
 
 class AppUpdateService {
-  static const String currentVersion = '1.3.0';
+  static const String currentVersion = '1.3.1';
   static const String githubOwner = 'Samf268';
   static const String githubRepo = 'GYM';
+
+  static Map<String, String> get _apiHeaders => {
+        'Accept': 'application/vnd.github+json',
+        'User-Agent': 'GymTracker-App/$currentVersion',
+        'X-GitHub-Api-Version': '2022-11-28',
+      };
 
   static Future<AppUpdateInfo?> checkForUpdate() async {
     final latestUri = Uri.https(
@@ -37,80 +55,138 @@ class AppUpdateService {
     );
 
     try {
-      var response = await http.get(
-        latestUri,
-        headers: {'Accept': 'application/vnd.github+json'},
-      ).timeout(const Duration(seconds: 10));
-
-      UpdateMap? data;
+      final response = await http
+          .get(latestUri, headers: _apiHeaders)
+          .timeout(const Duration(seconds: 10));
 
       if (response.statusCode == 200) {
-        data = UpdateMap.from(jsonDecode(response.body) as Map);
-      } else if (response.statusCode == 404) {
-        // Fallback caso ainda nao haja release marcado como "latest"
-        final listUri = Uri.https(
-          'api.github.com',
-          '/repos/$githubOwner/$githubRepo/releases',
-          {'per_page': '1'},
+        final data = UpdateMap.from(jsonDecode(response.body) as Map);
+        return _parseReleaseJson(data);
+      }
+
+      // 403 (rate limit no 5G) ou 404 (privado ou sem release "latest"): tenta via redirect HTML
+      final fallback = await _checkViaWebRedirect();
+      if (fallback != null) return fallback;
+
+      if (response.statusCode == 403) {
+        return AppUpdateInfo.error(
+          'Limite temporário da API do GitHub atingido (HTTP 403). Tente novamente em alguns minutos.',
         );
-        final listResp = await http.get(
-          listUri,
-          headers: {'Accept': 'application/vnd.github+json'},
-        ).timeout(const Duration(seconds: 10));
-
-        if (listResp.statusCode == 200) {
-          final decoded = jsonDecode(listResp.body);
-          if (decoded is List && decoded.isNotEmpty && decoded.first is Map) {
-            data = UpdateMap.from(decoded.first as Map);
-          } else {
-            return const AppUpdateInfo(
-              hasUpdate: false,
-              currentVersion: currentVersion,
-              latestVersion: currentVersion,
-              releaseNotes: '',
-              downloadUrl: '',
-              releaseUrl: '',
-            );
-          }
-        }
       }
-
-      if (data == null) return null;
-
-      final String rawTag = (data['tag_name'] ?? '').toString().trim();
-      final String latest = rawTag.replaceFirst(RegExp(r'^[vV]'), '');
-      if (latest.isEmpty) return null;
-
-      String apkUrl = '';
-      if (data['assets'] is List) {
-        for (final asset in (data['assets'] as List)) {
-          if (asset is Map) {
-            final String name = (asset['name'] ?? '').toString().toLowerCase();
-            if (name.endsWith('.apk')) {
-              apkUrl = (asset['browser_download_url'] ?? '').toString();
-              break;
-            }
-          }
-        }
+      if (response.statusCode == 404) {
+        return AppUpdateInfo.error(
+          'Release não encontrado (HTTP 404). Verifique se o repositório $githubOwner/$githubRepo é público.',
+        );
       }
-
-      final String htmlUrl = (data['html_url'] ?? '').toString();
-      final String notes = (data['body'] ?? '').toString().trim();
-
-      return AppUpdateInfo(
-        hasUpdate: _isNewerVersion(latest, currentVersion),
-        currentVersion: currentVersion,
-        latestVersion: latest,
-        releaseNotes: notes.isNotEmpty
-            ? notes
-            : 'Melhorias de desempenho, visual e estabilidade.',
-        downloadUrl: apkUrl.isNotEmpty ? apkUrl : htmlUrl,
-        releaseUrl: htmlUrl,
+      return AppUpdateInfo.error(
+        'GitHub retornou erro HTTP ${response.statusCode}.',
       );
     } catch (e) {
-      debugPrint('Erro ao verificar atualizacao OTA: $e');
-      return null;
+      debugPrint('Erro ao verificar atualização OTA via API: $e');
+      // Mesmo se a API falhar, tenta o redirect direto do github.com
+      final fallback = await _checkViaWebRedirect();
+      if (fallback != null) return fallback;
+
+      return AppUpdateInfo.error(
+        'Não foi possível conectar ao GitHub. Verifique sua conexão com a internet.',
+      );
     }
+  }
+
+  /// Fallback sem rate limit da API: lê o redirect 302 de github.com/<owner>/<repo>/releases/latest
+  static Future<AppUpdateInfo?> _checkViaWebRedirect() async {
+    final client = http.Client();
+    try {
+      final req = http.Request(
+        'GET',
+        Uri.https('github.com', '/$githubOwner/$githubRepo/releases/latest'),
+      )
+        ..followRedirects = false
+        ..headers['User-Agent'] = 'GymTracker-App/$currentVersion';
+
+      final streamed =
+          await client.send(req).timeout(const Duration(seconds: 10));
+      final String location = streamed.headers['location'] ?? '';
+
+      // Repositório privado redireciona para /login ou retorna 404
+      if (location.contains('/login') || streamed.statusCode == 404) {
+        return AppUpdateInfo.error(
+          'O repositório $githubOwner/$githubRepo está privado no GitHub. Torne-o público para baixar atualizações OTA.',
+        );
+      }
+
+      if (location.contains('/releases/tag/')) {
+        final String rawTag = location.split('/releases/tag/').last.trim();
+        final String latest = rawTag.replaceFirst(RegExp(r'^[vV]'), '');
+        if (latest.isEmpty) return null;
+
+        final String directApk = Uri.https(
+          'github.com',
+          '/$githubOwner/$githubRepo/releases/download/$rawTag/GymTracker-$rawTag.apk',
+        ).toString();
+
+        return AppUpdateInfo(
+          hasUpdate: _isNewerVersion(latest, currentVersion),
+          currentVersion: currentVersion,
+          latestVersion: latest,
+          releaseNotes:
+              'Nova versão $rawTag publicada nos Releases do GitHub.',
+          downloadUrl: directApk,
+          releaseUrl: location,
+        );
+      }
+
+      // Redirecionou para /releases sem tag: repositório público, mas sem release publicado ainda
+      if (location.endsWith('/releases')) {
+        return const AppUpdateInfo(
+          hasUpdate: false,
+          currentVersion: currentVersion,
+          latestVersion: currentVersion,
+          releaseNotes: '',
+          downloadUrl: '',
+          releaseUrl: '',
+        );
+      }
+      return null;
+    } catch (e) {
+      debugPrint('Erro no fallback web OTA: $e');
+      return null;
+    } finally {
+      client.close();
+    }
+  }
+
+  static AppUpdateInfo? _parseReleaseJson(UpdateMap data) {
+    final String rawTag = (data['tag_name'] ?? '').toString().trim();
+    final String latest = rawTag.replaceFirst(RegExp(r'^[vV]'), '');
+    if (latest.isEmpty) return null;
+
+    String apkUrl = '';
+    if (data['assets'] is List) {
+      for (final asset in (data['assets'] as List)) {
+        if (asset is Map) {
+          final String name = (asset['name'] ?? '').toString().toLowerCase();
+          if (name.endsWith('.apk')) {
+            apkUrl = (asset['browser_download_url'] ?? '').toString();
+            break;
+          }
+        }
+      }
+    }
+
+    final String htmlUrl = (data['html_url'] ?? '').toString();
+    final String notes = (data['body'] ?? '').toString().trim();
+
+    return AppUpdateInfo(
+      hasUpdate: _isNewerVersion(latest, currentVersion),
+      currentVersion: currentVersion,
+      latestVersion: latest,
+      releaseNotes: notes.isNotEmpty
+          ? notes
+          : 'Melhorias de desempenho, visual e estabilidade.',
+      downloadUrl: apkUrl.isNotEmpty ? apkUrl : htmlUrl,
+      releaseUrl: htmlUrl,
+    );
   }
 
   static bool _isNewerVersion(String latest, String current) {
@@ -212,14 +288,13 @@ class AppUpdateService {
               ),
               const SizedBox(width: 10),
               Expanded(
-                child: ElevatedButton.icon(
+                child: GymGlassButton(
                   onPressed: () {
                     Navigator.pop(dialogContext);
                     openDownload(info.downloadUrl);
                   },
-                  icon: const Icon(LucideIcons.download, size: 17),
-                  label: const Text('Baixar APK'),
-                  style: GymButtons.filled(c),
+                  icon: LucideIcons.download,
+                  label: 'Baixar APK',
                 ),
               ),
             ],
