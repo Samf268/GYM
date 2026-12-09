@@ -5,6 +5,8 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../theme/gym_theme.dart';
 
+typedef UpdateMap = Map<String, dynamic>;
+
 class AppUpdateInfo {
   final bool hasUpdate;
   final String currentVersion;
@@ -24,25 +26,57 @@ class AppUpdateInfo {
 }
 
 class AppUpdateService {
-  /// Mantenha sincronizado com a versão do pubspec.yaml e a tag do Release
-  static const String currentVersion = '1.2.0';
+  static const String currentVersion = '1.3.0';
   static const String githubOwner = 'Samf268';
   static const String githubRepo = 'GYM';
 
   static Future<AppUpdateInfo?> checkForUpdate() async {
-    final uri = Uri.parse(
-      'https://api.github.com/repos/$githubOwner/$githubRepo/releases/latest',
+    final latestUri = Uri.https(
+      'api.github.com',
+      '/repos/$githubOwner/$githubRepo/releases/latest',
     );
 
     try {
-      final response = await http.get(
-        uri,
+      var response = await http.get(
+        latestUri,
         headers: {'Accept': 'application/vnd.github+json'},
-      ).timeout(const Duration(seconds: 8));
+      ).timeout(const Duration(seconds: 10));
 
-      if (response.statusCode != 200) return null;
+      UpdateMap? data;
 
-      final Map<String, dynamic> data = jsonDecode(response.body);
+      if (response.statusCode == 200) {
+        data = UpdateMap.from(jsonDecode(response.body) as Map);
+      } else if (response.statusCode == 404) {
+        // Fallback caso ainda nao haja release marcado como "latest"
+        final listUri = Uri.https(
+          'api.github.com',
+          '/repos/$githubOwner/$githubRepo/releases',
+          {'per_page': '1'},
+        );
+        final listResp = await http.get(
+          listUri,
+          headers: {'Accept': 'application/vnd.github+json'},
+        ).timeout(const Duration(seconds: 10));
+
+        if (listResp.statusCode == 200) {
+          final decoded = jsonDecode(listResp.body);
+          if (decoded is List && decoded.isNotEmpty && decoded.first is Map) {
+            data = UpdateMap.from(decoded.first as Map);
+          } else {
+            return const AppUpdateInfo(
+              hasUpdate: false,
+              currentVersion: currentVersion,
+              latestVersion: currentVersion,
+              releaseNotes: '',
+              downloadUrl: '',
+              releaseUrl: '',
+            );
+          }
+        }
+      }
+
+      if (data == null) return null;
+
       final String rawTag = (data['tag_name'] ?? '').toString().trim();
       final String latest = rawTag.replaceFirst(RegExp(r'^[vV]'), '');
       if (latest.isEmpty) return null;
@@ -74,7 +108,7 @@ class AppUpdateService {
         releaseUrl: htmlUrl,
       );
     } catch (e) {
-      debugPrint('Erro ao verificar atualização OTA: $e');
+      debugPrint('Erro ao verificar atualizacao OTA: $e');
       return null;
     }
   }
@@ -89,7 +123,8 @@ class AppUpdateService {
         .map((p) => int.tryParse(p.replaceAll(RegExp(r'[^0-9]'), '')) ?? 0)
         .toList();
 
-    final int maxLen = lParts.length > cParts.length ? lParts.length : cParts.length;
+    final int maxLen =
+        lParts.length > cParts.length ? lParts.length : cParts.length;
     for (int i = 0; i < maxLen; i++) {
       final int l = i < lParts.length ? lParts[i] : 0;
       final int c = i < cParts.length ? cParts[i] : 0;

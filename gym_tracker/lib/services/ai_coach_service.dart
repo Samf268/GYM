@@ -205,7 +205,7 @@ Regras obrigatórias:
     }
 
     final url = Uri.parse(
-      '[https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$apiKey](https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$apiKey)',
+      'https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$apiKey',
     );
 
     final response = await http
@@ -332,7 +332,7 @@ Responda EXCLUSIVAMENTE com um JSON válido neste formato:
 ''';
 
     final url = Uri.parse(
-      '[https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$apiKey](https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$apiKey)',
+      'https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$apiKey',
     );
 
     final response = await http
