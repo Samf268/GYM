@@ -358,6 +358,7 @@ class _HomeViewState extends State<HomeView> {
     return Scaffold(
       backgroundColor: c.bgCanvas,
       body: SafeArea(
+        bottom: false,
         child: LayoutBuilder(
           builder: (context, constraints) {
             final bool isWide = constraints.maxWidth >= 720;
@@ -369,7 +370,7 @@ class _HomeViewState extends State<HomeView> {
               onRefresh: _loadData,
               child: SingleChildScrollView(
                 physics: const AlwaysScrollableScrollPhysics(),
-                padding: EdgeInsets.fromLTRB(horizontalPad, 20, horizontalPad, 32),
+                padding: EdgeInsets.fromLTRB(horizontalPad, 20, horizontalPad, MediaQuery.of(context).padding.bottom + 24),
                 child: Center(
                   child: ConstrainedBox(
                     constraints: const BoxConstraints(maxWidth: 960),
@@ -597,7 +598,7 @@ class _HomeViewState extends State<HomeView> {
                           onPressed: _openAiGeneratorAndPlanForToday,
                           icon: Icon(LucideIcons.sparkles, color: c.textPrimary, size: 17),
                           label: Text(
-                            'Gerar IA',
+                            'IA',
                             style: TextStyle(
                               color: c.textPrimary,
                               fontSize: 14,
@@ -756,7 +757,7 @@ class _HomeViewState extends State<HomeView> {
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
-                        _isHealthConnected ? 'Health Connect ativo' : 'Conectar ao Health Connect',
+                        _isHealthConnected ? 'Health Connect ativo' : 'Health Connect',
                         style: TextStyle(
                           color: c.textSecondary,
                           fontSize: 13,

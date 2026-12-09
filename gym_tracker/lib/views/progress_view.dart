@@ -444,6 +444,7 @@ class _ProgressViewState extends State<ProgressView> {
     return Scaffold(
       backgroundColor: c.bgCanvas,
       body: SafeArea(
+        bottom: false,
         child: LayoutBuilder(
           builder: (context, constraints) {
             final bool isWide = constraints.maxWidth >= 720;

@@ -478,13 +478,15 @@ class _ProfileViewState extends State<ProfileView> {
     if (!mounted) return;
     setState(() => _isCheckingUpdate = false);
 
-    if (info == null) {
+    if (info == null || info.errorMessage != null) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: const Text(
-            'Não foi possível consultar o GitHub agora. Verifique sua conexão.',
+          content: Text(
+            info?.errorMessage ??
+                'Não foi possível consultar o GitHub agora. Verifique sua conexão.',
           ),
           backgroundColor: context.gym.signalEnergy,
+          duration: const Duration(seconds: 5),
         ),
       );
       return;
@@ -1409,7 +1411,7 @@ class _ProfileViewState extends State<ProfileView> {
                                 label: Text(
                                   _isGeneratingWeek
                                       ? 'Planejando sua semana...'
-                                      : 'Gerar semana completa com IA',
+                                      : 'Gerar semana com IA',
                                 ),
                                 style: GymButtons.filled(c),
                               ),
@@ -1540,7 +1542,7 @@ class _ProfileViewState extends State<ProfileView> {
                                 label: Text(
                                   _isCheckingUpdate
                                       ? 'Verificando no GitHub...'
-                                      : 'Verificar atualizações (OTA)',
+                                      : 'Verificar atualizações',
                                 ),
                                 style: GymButtons.tinted(c),
                               ),

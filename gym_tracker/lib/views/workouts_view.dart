@@ -63,7 +63,11 @@ class _WorkoutsViewState extends State<WorkoutsView> {
 
         for (final entry in decodedData.entries) {
           if (entry.value is List) {
-            parsed[entry.key] = <ExerciseMap>[for (final item in (entry.value as List)) if (item is Map) _normalizeExercise(item)];
+            final List<ExerciseMap> items = [];
+            for (final item in (entry.value as List)) {
+              if (item is Map) items.add(_normalizeExercise(item));
+            }
+            parsed[entry.key] = items;
           }
         }
         for (final day in _days) {
@@ -191,7 +195,8 @@ class _WorkoutsViewState extends State<WorkoutsView> {
       final bytes = await image.readAsBytes();
       final base64Image = base64Encode(bytes);
 
-      final jsonResponse = await AiWorkoutService.analyzeWorkoutImage(base64Image);
+      final jsonResponse =
+          await AiWorkoutService.analyzeWorkoutImage(base64Image);
       final data = jsonDecode(jsonResponse);
       final List<dynamic> exercisesList = data['exercises'] ?? [];
 
@@ -217,8 +222,9 @@ class _WorkoutsViewState extends State<WorkoutsView> {
 
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('${newExercises.length} exercícios importados para $_selectedDay.'),
-          backgroundColor: context.gym.accent,
+          content: Text(
+              '${newExercises.length} exercícios importados para $_selectedDay.'),
+          backgroundColor: context.gym.signalSuccess,
         ),
       );
     } catch (e) {
@@ -268,11 +274,7 @@ class _WorkoutsViewState extends State<WorkoutsView> {
                   padding: const EdgeInsets.symmetric(horizontal: 8),
                   child: Text(
                     'Adicionar em $_selectedDay',
-                    style: TextStyle(
-                      color: c.textPrimary,
-                      fontSize: 18,
-                      fontWeight: FontWeight.w800,
-                    ),
+                    style: GymText.title3(c),
                   ),
                 ),
                 const SizedBox(height: 10),
@@ -288,7 +290,8 @@ class _WorkoutsViewState extends State<WorkoutsView> {
                     final dynamic selectedList = await Navigator.push(
                       context,
                       MaterialPageRoute(
-                        builder: (_) => ExerciseCatalogView(initialDay: _selectedDay),
+                        builder: (_) =>
+                            ExerciseCatalogView(initialDay: _selectedDay),
                       ),
                     );
 
@@ -297,7 +300,8 @@ class _WorkoutsViewState extends State<WorkoutsView> {
                         _workouts[_selectedDay] ??= [];
                         for (final item in selectedList) {
                           if (item is Map) {
-                            _workouts[_selectedDay]!.add(_normalizeExercise(item));
+                            _workouts[_selectedDay]!
+                                .add(_normalizeExercise(item));
                           }
                         }
                       });
@@ -308,7 +312,7 @@ class _WorkoutsViewState extends State<WorkoutsView> {
                 _buildOptionTile(
                   c,
                   icon: LucideIcons.camera,
-                  iconColor: Colors.blueAccent,
+                  iconColor: c.accent,
                   title: 'Ler ficha por foto ou print',
                   subtitle: 'Extrair exercícios automaticamente da imagem',
                   onTap: () {
@@ -319,7 +323,7 @@ class _WorkoutsViewState extends State<WorkoutsView> {
                 _buildOptionTile(
                   c,
                   icon: LucideIcons.sparkles,
-                  iconColor: c.accent,
+                  iconColor: c.signalSuccess,
                   title: 'Gerar dia com IA',
                   subtitle: 'Montar treino para o músculo desejado',
                   onTap: () {
@@ -357,15 +361,11 @@ class _WorkoutsViewState extends State<WorkoutsView> {
       ),
       title: Text(
         title,
-        style: TextStyle(
-          color: c.textPrimary,
-          fontSize: 15,
-          fontWeight: FontWeight.w700,
-        ),
+        style: GymText.headline(c).copyWith(fontSize: 15),
       ),
       subtitle: Text(
         subtitle,
-        style: TextStyle(color: c.textSecondary, fontSize: 13),
+        style: GymText.footnote(c),
       ),
       onTap: onTap,
     );
@@ -395,11 +395,7 @@ class _WorkoutsViewState extends State<WorkoutsView> {
                   Expanded(
                     child: Text(
                       'Gerar treino para $_selectedDay',
-                      style: TextStyle(
-                        color: c.textPrimary,
-                        fontWeight: FontWeight.w800,
-                        fontSize: 18,
-                      ),
+                      style: GymText.title3(c),
                     ),
                   ),
                 ],
@@ -415,7 +411,7 @@ class _WorkoutsViewState extends State<WorkoutsView> {
                             const SizedBox(height: 14),
                             Text(
                               'Montando treino ideal...',
-                              style: TextStyle(color: c.textSecondary, fontSize: 13),
+                              style: GymText.footnote(c),
                             ),
                           ],
                         ),
@@ -424,14 +420,10 @@ class _WorkoutsViewState extends State<WorkoutsView> {
                   : TextField(
                       controller: muscleController,
                       autofocus: true,
-                      style: TextStyle(
-                        color: c.textPrimary,
-                        fontSize: 15,
-                        fontWeight: FontWeight.w600,
-                      ),
+                      style: GymText.callout(c),
                       decoration: InputDecoration(
                         hintText: 'Ex.: Costas e bíceps',
-                        hintStyle: TextStyle(color: c.textSecondary),
+                        hintStyle: GymText.subhead(c),
                         filled: true,
                         fillColor: c.bgCanvas,
                         contentPadding: const EdgeInsets.symmetric(
@@ -471,13 +463,16 @@ class _WorkoutsViewState extends State<WorkoutsView> {
                           setStateDialog(() => isLoading = true);
 
                           try {
-                            final jsonResponse = await AiWorkoutService.generateWorkout(
+                            final jsonResponse =
+                                await AiWorkoutService.generateWorkout(
                               muscleController.text.trim(),
                             );
                             final data = jsonDecode(jsonResponse);
-                            final List<dynamic> exercisesList = data['exercises'] ?? [];
+                            final List<dynamic> exercisesList =
+                                data['exercises'] ?? [];
 
-                            final List<ExerciseMap> newExercises = exercisesList.map((ex) {
+                            final List<ExerciseMap> newExercises =
+                                exercisesList.map((ex) {
                               return _normalizeExercise({
                                 'id': _generateExerciseId(),
                                 'name': ex['name']?.toString() ?? 'Exercício',
@@ -510,18 +505,8 @@ class _WorkoutsViewState extends State<WorkoutsView> {
                             }
                           }
                         },
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: c.accent,
-                          foregroundColor: c.onAccent,
-                          elevation: 0,
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(12),
-                          ),
-                        ),
-                        child: const Text(
-                          'Gerar',
-                          style: TextStyle(fontWeight: FontWeight.w800),
-                        ),
+                        style: GymButtons.filled(c),
+                        child: const Text('Gerar'),
                       ),
                     ],
             );
@@ -535,267 +520,228 @@ class _WorkoutsViewState extends State<WorkoutsView> {
   Widget build(BuildContext context) {
     final c = context.gym;
     final currentExercises = _workouts[_selectedDay] ?? [];
+    final double bottomInset = MediaQuery.of(context).padding.bottom;
 
-    return Scaffold(
-      backgroundColor: c.bgCanvas,
-      body: SafeArea(
-        bottom: false,
-        child: LayoutBuilder(
-          builder: (context, constraints) {
-            final bool isWide = constraints.maxWidth >= 720;
-            final double horizontalPad = isWide ? 32 : 20;
+    return GestureDetector(
+      onTap: () => FocusScope.of(context).unfocus(),
+      child: Scaffold(
+        backgroundColor: c.bgCanvas,
+        body: SafeArea(
+          bottom: false,
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final bool isWide = constraints.maxWidth >= 720;
+              final double horizontalPad = isWide ? 32 : 20;
 
-            return Column(
-              children: [
-                // --- CABEÇALHO + SELETOR DE DIAS ---
-                Center(
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 820),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Padding(
-                          padding: EdgeInsets.fromLTRB(
-                            horizontalPad,
-                            20,
-                            horizontalPad,
-                            16,
-                          ),
-                          child: Row(
-                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              return Stack(
+                children: [
+                  Column(
+                    children: [
+                      // --- CABEÇALHO + SELETOR DE DIAS ---
+                      Center(
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 820),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    'Seus treinos',
-                                    style: TextStyle(
-                                      color: c.textPrimary,
-                                      fontSize: 28,
-                                      fontWeight: FontWeight.w800,
-                                      letterSpacing: -0.7,
+                              Padding(
+                                padding: EdgeInsets.fromLTRB(
+                                  horizontalPad,
+                                  20,
+                                  horizontalPad,
+                                  16,
+                                ),
+                                child: Row(
+                                  mainAxisAlignment:
+                                      MainAxisAlignment.spaceBetween,
+                                  children: [
+                                    Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Text('Seus treinos',
+                                            style: GymText.title1(c)),
+                                        const SizedBox(height: 2),
+                                        Text(
+                                          currentExercises.isEmpty
+                                              ? '$_selectedDay • Sem exercícios planejados'
+                                              : '$_selectedDay • ${currentExercises.length} ${currentExercises.length == 1 ? "exercício" : "exercícios"}',
+                                          style: GymText.footnote(c),
+                                        ),
+                                      ],
                                     ),
-                                  ),
-                                  const SizedBox(height: 2),
-                                  Text(
-                                    currentExercises.isEmpty
-                                        ? '$_selectedDay • Sem exercícios planejados'
-                                        : '$_selectedDay • ${currentExercises.length} ${currentExercises.length == 1 ? "exercício" : "exercícios"}',
-                                    style: TextStyle(
-                                      color: c.textSecondary,
-                                      fontSize: 14,
-                                      fontWeight: FontWeight.w500,
+                                    GymGlassIconButton(
+                                      tooltip:
+                                          'Adicionar exercício em $_selectedDay',
+                                      icon: LucideIcons.plus,
+                                      onPressed: () => _showAddOptions(context),
                                     ),
-                                  ),
-                                ],
+                                  ],
+                                ),
                               ),
-                              Semantics(
-                                button: true,
-                                label: 'Adicionar exercício em $_selectedDay',
-                                child: SizedBox(
-                                  width: 44,
-                                  height: 44,
-                                  child: IconButton(
-                                    tooltip: 'Adicionar exercício',
-                                    onPressed: () => _showAddOptions(context),
-                                    style: IconButton.styleFrom(
-                                      backgroundColor: c.accentSoft,
-                                      shape: RoundedRectangleBorder(
-                                        borderRadius: BorderRadius.circular(14),
-                                        side: BorderSide(
-                                          color: c.accent.withOpacity(0.35),
+
+                              // Abas dos dias da semana em cápsula
+                              SingleChildScrollView(
+                                scrollDirection: Axis.horizontal,
+                                padding: EdgeInsets.symmetric(
+                                    horizontal: horizontalPad),
+                                child: Row(
+                                  children: _days.map((day) {
+                                    final bool isSelected = _selectedDay == day;
+                                    final bool hasExercises =
+                                        (_workouts[day]?.isNotEmpty ?? false);
+
+                                    return Padding(
+                                      padding: const EdgeInsets.only(right: 8),
+                                      child: Semantics(
+                                        button: true,
+                                        selected: isSelected,
+                                        label: 'Treino de $day',
+                                        child: InkWell(
+                                          borderRadius:
+                                              BorderRadius.circular(22),
+                                          onTap: () {
+                                            HapticFeedback.selectionClick();
+                                            setState(() => _selectedDay = day);
+                                          },
+                                          child: AnimatedContainer(
+                                            duration: const Duration(
+                                                milliseconds: 160),
+                                            height: 42,
+                                            padding: const EdgeInsets.symmetric(
+                                                horizontal: 18),
+                                            alignment: Alignment.center,
+                                            decoration: BoxDecoration(
+                                              color: isSelected
+                                                  ? c.accent
+                                                  : c.surfacePrimary,
+                                              borderRadius:
+                                                  BorderRadius.circular(22),
+                                              border: Border.all(
+                                                color: isSelected
+                                                    ? Colors.white
+                                                        .withOpacity(0.28)
+                                                    : c.borderSubtle,
+                                              ),
+                                            ),
+                                            child: Row(
+                                              mainAxisSize: MainAxisSize.min,
+                                              children: [
+                                                Text(
+                                                  day,
+                                                  style: TextStyle(
+                                                    color: isSelected
+                                                        ? c.onAccent
+                                                        : c.textPrimary,
+                                                    fontWeight: isSelected
+                                                        ? FontWeight.w700
+                                                        : FontWeight.w600,
+                                                    fontSize: 14,
+                                                  ),
+                                                ),
+                                                if (hasExercises &&
+                                                    !isSelected) ...[
+                                                  const SizedBox(width: 6),
+                                                  Container(
+                                                    width: 6,
+                                                    height: 6,
+                                                    decoration: BoxDecoration(
+                                                      color: c.accent,
+                                                      shape: BoxShape.circle,
+                                                    ),
+                                                  ),
+                                                ],
+                                              ],
+                                            ),
+                                          ),
                                         ),
                                       ),
-                                    ),
-                                    icon: Icon(LucideIcons.plus, color: c.accent, size: 22),
-                                  ),
+                                    );
+                                  }).toList(),
                                 ),
                               ),
                             ],
                           ),
                         ),
+                      ),
 
-                        // Abas dos dias da semana
-                        SingleChildScrollView(
-                          scrollDirection: Axis.horizontal,
-                          padding: EdgeInsets.symmetric(horizontal: horizontalPad),
-                          child: Row(
-                            children: _days.map((day) {
-                              final bool isSelected = _selectedDay == day;
-                              final bool hasExercises =
-                                  (_workouts[day]?.isNotEmpty ?? false);
+                      const SizedBox(height: 16),
 
-                              return Padding(
-                                padding: const EdgeInsets.only(right: 8),
-                                child: Semantics(
-                                  button: true,
-                                  selected: isSelected,
-                                  label: 'Treino de $day',
-                                  child: InkWell(
-                                    borderRadius: BorderRadius.circular(14),
-                                    onTap: () {
-                                      HapticFeedback.selectionClick();
-                                      setState(() => _selectedDay = day);
-                                    },
-                                    child: AnimatedContainer(
-                                      duration: const Duration(milliseconds: 160),
-                                      height: 44,
-                                      padding: const EdgeInsets.symmetric(horizontal: 18),
-                                      alignment: Alignment.center,
-                                      decoration: BoxDecoration(
-                                        color: isSelected
-                                            ? c.accent
-                                            : c.surfacePrimary,
-                                        borderRadius: BorderRadius.circular(14),
-                                        border: Border.all(
-                                          color: isSelected
-                                              ? c.accent
-                                              : c.borderSubtle,
+                      // --- CONTEÚDO PRINCIPAL ---
+                      Expanded(
+                        child: currentExercises.isEmpty
+                            ? Center(
+                                child: Padding(
+                                  padding: EdgeInsets.fromLTRB(
+                                      32, 0, 32, bottomInset + 24),
+                                  child: Column(
+                                    mainAxisAlignment: MainAxisAlignment.center,
+                                    children: [
+                                      Container(
+                                        width: 64,
+                                        height: 64,
+                                        decoration: BoxDecoration(
+                                          color: c.surfacePrimary,
+                                          shape: BoxShape.circle,
+                                          border:
+                                              Border.all(color: c.borderSubtle),
+                                        ),
+                                        child: Icon(
+                                          LucideIcons.dumbbell,
+                                          size: 28,
+                                          color: c.textSecondary,
                                         ),
                                       ),
-                                      child: Row(
-                                        mainAxisSize: MainAxisSize.min,
-                                        children: [
-                                          Text(
-                                            day,
-                                            style: TextStyle(
-                                              color: isSelected
-                                                  ? c.onAccent
-                                                  : c.textPrimary,
-                                              fontWeight: isSelected
-                                                  ? FontWeight.w800
-                                                  : FontWeight.w600,
-                                              fontSize: 14,
-                                            ),
-                                          ),
-                                          if (hasExercises && !isSelected) ...[
-                                            const SizedBox(width: 6),
-                                            Container(
-                                              width: 6,
-                                              height: 6,
-                                              decoration: BoxDecoration(
-                                                color: c.accent,
-                                                shape: BoxShape.circle,
-                                              ),
-                                            ),
-                                          ],
-                                        ],
+                                      const SizedBox(height: 16),
+                                      Text('Dia de descanso?',
+                                          style: GymText.title3(c)),
+                                      const SizedBox(height: 6),
+                                      Text(
+                                        'Nenhum exercício planejado para $_selectedDay.',
+                                        textAlign: TextAlign.center,
+                                        style: GymText.subhead(c),
                                       ),
-                                    ),
-                                  ),
-                                ),
-                              );
-                            }).toList(),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-
-                const SizedBox(height: 18),
-
-                // --- CONTEÚDO PRINCIPAL ---
-                Expanded(
-                  child: currentExercises.isEmpty
-                      ? Center(
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: 32),
-                            child: Column(
-                              mainAxisAlignment: MainAxisAlignment.center,
-                              children: [
-                                Container(
-                                  width: 64,
-                                  height: 64,
-                                  decoration: BoxDecoration(
-                                    color: c.surfacePrimary,
-                                    shape: BoxShape.circle,
-                                    border: Border.all(color: c.borderSubtle),
-                                  ),
-                                  child: Icon(
-                                    LucideIcons.dumbbell,
-                                    size: 28,
-                                    color: c.textSecondary,
-                                  ),
-                                ),
-                                const SizedBox(height: 16),
-                                Text(
-                                  'Dia de descanso?',
-                                  style: TextStyle(
-                                    color: c.textPrimary,
-                                    fontSize: 18,
-                                    fontWeight: FontWeight.w800,
-                                  ),
-                                ),
-                                const SizedBox(height: 6),
-                                Text(
-                                  'Nenhum exercício planejado para $_selectedDay.',
-                                  textAlign: TextAlign.center,
-                                  style: TextStyle(
-                                    color: c.textSecondary,
-                                    fontSize: 14,
-                                  ),
-                                ),
-                                const SizedBox(height: 20),
-                                SizedBox(
-                                  height: 48,
-                                  child: ElevatedButton.icon(
-                                    onPressed: () => _showAddOptions(context),
-                                    icon: Icon(LucideIcons.plus,
-                                        color: c.onAccent, size: 18),
-                                    label: Text(
-                                      'Adicionar exercícios',
-                                      style: TextStyle(
-                                        color: c.onAccent,
-                                        fontSize: 15,
-                                        fontWeight: FontWeight.w800,
+                                      const SizedBox(height: 20),
+                                      GymGlassButton(
+                                        onPressed: () =>
+                                            _showAddOptions(context),
+                                        icon: LucideIcons.plus,
+                                        label: 'Adicionar exercícios',
                                       ),
-                                    ),
-                                    style: ElevatedButton.styleFrom(
-                                      backgroundColor: c.accent,
-                                      elevation: 0,
-                                      padding: const EdgeInsets.symmetric(
-                                          horizontal: 20),
-                                      shape: RoundedRectangleBorder(
-                                        borderRadius: BorderRadius.circular(14),
-                                      ),
-                                    ),
+                                    ],
                                   ),
                                 ),
-                              ],
-                            ),
-                          ),
-                        )
-                      : Column(
-                          children: [
-                            Expanded(
-                              child: Center(
+                              )
+                            : Center(
                                 child: ConstrainedBox(
-                                  constraints: const BoxConstraints(maxWidth: 820),
+                                  constraints:
+                                      const BoxConstraints(maxWidth: 820),
                                   child: ListView.builder(
+                                    keyboardDismissBehavior:
+                                        ScrollViewKeyboardDismissBehavior
+                                            .onDrag,
                                     padding: EdgeInsets.fromLTRB(
                                       horizontalPad,
                                       0,
                                       horizontalPad,
-                                      20,
+                                      bottomInset + 96,
                                     ),
                                     itemCount: currentExercises.length,
                                     itemBuilder: (context, index) {
                                       final ex = currentExercises[index];
                                       final String exId = ex['id'].toString();
 
-                                      return Container(
-                                        key: ValueKey('card_${_selectedDay}_$exId'),
-                                        margin: const EdgeInsets.only(bottom: 14),
+                                      return GymSurfaceCard(
+                                        key: ValueKey(
+                                            'card_${_selectedDay}_$exId'),
+                                        margin:
+                                            const EdgeInsets.only(bottom: 14),
                                         padding: const EdgeInsets.all(16),
-                                        decoration: BoxDecoration(
-                                          color: c.surfacePrimary,
-                                          borderRadius: BorderRadius.circular(20),
-                                          border: Border.all(color: c.borderSubtle),
-                                        ),
                                         child: Column(
                                           children: [
                                             Row(
+                                              crossAxisAlignment:
+                                                  CrossAxisAlignment.center,
                                               children: [
                                                 Container(
                                                   width: 32,
@@ -804,7 +750,8 @@ class _WorkoutsViewState extends State<WorkoutsView> {
                                                   decoration: BoxDecoration(
                                                     color: c.accentSoft,
                                                     borderRadius:
-                                                        BorderRadius.circular(10),
+                                                        BorderRadius.circular(
+                                                            10),
                                                   ),
                                                   child: Text(
                                                     '${index + 1}',
@@ -812,7 +759,8 @@ class _WorkoutsViewState extends State<WorkoutsView> {
                                                       TextStyle(
                                                         color: c.accent,
                                                         fontSize: 14,
-                                                        fontWeight: FontWeight.w800,
+                                                        fontWeight:
+                                                            FontWeight.w700,
                                                       ),
                                                     ),
                                                   ),
@@ -823,21 +771,24 @@ class _WorkoutsViewState extends State<WorkoutsView> {
                                                     key: ValueKey(
                                                         'name_${_selectedDay}_$exId'),
                                                     initialValue:
-                                                        ex['name']?.toString() ?? '',
-                                                    style: TextStyle(
-                                                      color: c.textPrimary,
-                                                      fontSize: 16,
-                                                      fontWeight: FontWeight.w700,
-                                                    ),
+                                                        ex['name']?.toString() ??
+                                                            '',
+                                                    minLines: 1,
+                                                    maxLines: 2,
+                                                    style: GymText.headline(c)
+                                                        .copyWith(fontSize: 16),
                                                     decoration: InputDecoration(
-                                                      hintText: 'Nome do exercício',
+                                                      hintText:
+                                                          'Nome do exercício',
                                                       hintStyle: TextStyle(
-                                                          color: c.textSecondary),
+                                                          color:
+                                                              c.textSecondary),
                                                       border: InputBorder.none,
                                                       isDense: true,
                                                       contentPadding:
-                                                          const EdgeInsets.symmetric(
-                                                              vertical: 6),
+                                                          const EdgeInsets
+                                                              .symmetric(
+                                                              vertical: 4),
                                                     ),
                                                     onChanged: (val) =>
                                                         _updateExercise(
@@ -848,12 +799,15 @@ class _WorkoutsViewState extends State<WorkoutsView> {
                                                   width: 44,
                                                   height: 44,
                                                   child: IconButton(
-                                                    tooltip: 'Remover exercício',
+                                                    tooltip:
+                                                        'Remover exercício',
                                                     onPressed: () =>
-                                                        _removeExerciseWithUndo(exId),
+                                                        _removeExerciseWithUndo(
+                                                            exId),
                                                     icon: Icon(
                                                       LucideIcons.trash2,
-                                                      color: c.signalDestructive,
+                                                      color:
+                                                          c.signalDestructive,
                                                       size: 20,
                                                     ),
                                                   ),
@@ -919,63 +873,45 @@ class _WorkoutsViewState extends State<WorkoutsView> {
                                   ),
                                 ),
                               ),
-                            ),
+                      ),
+                    ],
+                  ),
 
-                            // Barra de ação flutuante translúcida
-                            GymGlassBar(
-                              padding: EdgeInsets.fromLTRB(
-                                horizontalPad,
-                                12,
-                                horizontalPad,
-                                16,
-                              ),
-                              child: Center(
-                                child: ConstrainedBox(
-                                  constraints: const BoxConstraints(maxWidth: 820),
-                                  child: SizedBox(
-                                    width: double.infinity,
-                                    height: 52,
-                                    child: ElevatedButton.icon(
-                                      onPressed: () {
-                                        HapticFeedback.mediumImpact();
-                                        Navigator.push(
-                                          context,
-                                          MaterialPageRoute(
-                                            builder: (context) => ActiveWorkoutView(
-                                              day: _selectedDay,
-                                              exercises: currentExercises,
-                                            ),
-                                          ),
-                                        );
-                                      },
-                                      icon: Icon(LucideIcons.play,
-                                          color: c.onAccent, size: 20),
-                                      label: Text(
-                                        'Iniciar treino de $_selectedDay',
-                                        style: TextStyle(
-                                          color: c.onAccent,
-                                          fontSize: 16,
-                                          fontWeight: FontWeight.w800,
-                                        ),
-                                      ),
-                                      style: ElevatedButton.styleFrom(
-                                        backgroundColor: c.accent,
-                                        elevation: 0,
-                                        shape: RoundedRectangleBorder(
-                                          borderRadius: BorderRadius.circular(14),
-                                        ),
-                                      ),
+                  // --- BOTÃO FLUTUANTE LIQUID GLASS ACIMA DA BARRA INFERIOR ---
+                  if (currentExercises.isNotEmpty)
+                    Positioned(
+                      left: horizontalPad,
+                      right: horizontalPad,
+                      bottom: bottomInset + 12,
+                      child: Center(
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 820),
+                          child: SizedBox(
+                            width: double.infinity,
+                            child: GymGlassButton(
+                              icon: LucideIcons.play,
+                              label: 'Iniciar treino de $_selectedDay',
+                              onPressed: () {
+                                HapticFeedback.mediumImpact();
+                                Navigator.push(
+                                  context,
+                                  MaterialPageRoute(
+                                    builder: (context) => ActiveWorkoutView(
+                                      day: _selectedDay,
+                                      exercises: currentExercises,
                                     ),
                                   ),
-                                ),
-                              ),
+                                );
+                              },
                             ),
-                          ],
+                          ),
                         ),
-                ),
-              ],
-            );
-          },
+                      ),
+                    ),
+                ],
+              );
+            },
+          ),
         ),
       ),
     );
@@ -996,7 +932,7 @@ class _WorkoutsViewState extends State<WorkoutsView> {
             alignment: Alignment.center,
             decoration: BoxDecoration(
               color: c.bgCanvas,
-              borderRadius: BorderRadius.circular(10),
+              borderRadius: BorderRadius.circular(12),
               border: Border.all(color: c.borderSubtle),
             ),
             child: TextFormField(
@@ -1014,7 +950,8 @@ class _WorkoutsViewState extends State<WorkoutsView> {
               decoration: const InputDecoration(
                 border: InputBorder.none,
                 isDense: true,
-                contentPadding: EdgeInsets.symmetric(vertical: 8, horizontal: 4),
+                contentPadding:
+                    EdgeInsets.symmetric(vertical: 8, horizontal: 4),
               ),
               onChanged: onChanged,
             ),
@@ -1022,11 +959,7 @@ class _WorkoutsViewState extends State<WorkoutsView> {
           const SizedBox(height: 5),
           Text(
             label,
-            style: TextStyle(
-              color: c.textSecondary,
-              fontSize: 11,
-              fontWeight: FontWeight.w600,
-            ),
+            style: GymText.caption2(c),
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
           ),
