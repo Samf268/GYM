@@ -3,19 +3,21 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
+import 'package:image_picker/image_picker.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter_ringtone_player/flutter_ringtone_player.dart';
 import 'package:vibration/vibration.dart';
+import '../services/ai_coach_service.dart';
 import '../services/ai_service.dart';
 import '../services/health_service.dart';
 import '../theme/gym_theme.dart';
 import '../widgets/animated_gym_icon.dart';
 import '../widgets/exercise_media_preview.dart';
 
-typedef JsonMap = Map<String, dynamic>;
+typedef WorkoutMap = Map<String, dynamic>;
 
 class ActiveSet {
   bool isCompleted;
@@ -28,13 +30,13 @@ class ActiveSet {
     required this.reps,
   });
 
-  JsonMap toMap() => {
+  WorkoutMap toMap() => {
         'isCompleted': isCompleted,
         'weight': weight,
         'reps': reps,
       };
 
-  factory ActiveSet.fromMap(JsonMap map) => ActiveSet(
+  factory ActiveSet.fromMap(WorkoutMap map) => ActiveSet(
         isCompleted: map['isCompleted'] == true,
         weight: double.tryParse(map['weight']?.toString() ?? '0') ?? 0,
         reps: int.tryParse(map['reps']?.toString() ?? '10') ?? 10,
@@ -56,20 +58,19 @@ class ActiveExercise {
     this.swapVersion = 0,
   });
 
-  JsonMap toMap() => {
+  WorkoutMap toMap() => {
         'name': name,
         'restSeconds': restSeconds,
         'showMedia': showMedia,
         'sets': sets.map((s) => s.toMap()).toList(),
       };
 
-  factory ActiveExercise.fromMap(JsonMap map) {
+  factory ActiveExercise.fromMap(WorkoutMap map) {
     final List<ActiveSet> parsedSets = [];
-    final rawSets = map['sets'];
-    if (rawSets is List) {
-      for (final s in rawSets) {
-        if (s is Map) {
-          parsedSets.add(ActiveSet.fromMap(JsonMap.from(s)));
+    if (map['sets'] is List) {
+      for (final item in (map['sets'] as List)) {
+        if (item is Map) {
+          parsedSets.add(ActiveSet.fromMap(WorkoutMap.from(item)));
         }
       }
     }
@@ -206,6 +207,12 @@ class _ActiveWorkoutViewState extends State<ActiveWorkoutView> {
     return 'Treino de $raw';
   }
 
+  String _formatTitle(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.toLowerCase().startsWith('treino')) return trimmed;
+    return 'Treino de $trimmed';
+  }
+
   String get _activeSessionStorageKey {
     final uid = FirebaseAuth.instance.currentUser?.uid ?? 'default';
     return 'active_workout_session_$uid';
@@ -264,36 +271,8 @@ class _ActiveWorkoutViewState extends State<ActiveWorkoutView> {
     _saveActiveSessionState();
   }
 
-  String _formatTitleString(String raw) {
-    final clean = raw.trim();
-    if (clean.toLowerCase().startsWith('treino')) return clean;
-    return 'Treino de $clean';
-  }
-
   Future<void> _initializeWorkout() async {
-    bool restored = false;
-
-    final JsonMap? savedSession = await _readSavedActiveSession();
-    if (savedSession != null) {
-      final String savedDay = savedSession['day']?.toString() ?? '';
-      final bool isSameWorkout = savedDay.isEmpty ||
-          savedDay.trim().toLowerCase() == widget.day.trim().toLowerCase() ||
-          _formatTitleString(savedDay).toLowerCase() ==
-              _formatTitleString(widget.day).toLowerCase() ||
-          widget.exercises.isEmpty;
-
-      if (isSameWorkout) {
-        restored = _applySavedSession(savedSession);
-      } else if (mounted) {
-        final bool? resumePrevious =
-            await _askResumeDifferentSessionDialog(savedDay);
-        if (resumePrevious == true) {
-          restored = _applySavedSession(savedSession);
-        } else {
-          await _clearActiveSessionState();
-        }
-      }
-    }
+    final bool restored = await _restoreActiveSessionIfAny();
 
     if (!restored) {
       _activeExercises = [];
@@ -301,9 +280,7 @@ class _ActiveWorkoutViewState extends State<ActiveWorkoutView> {
         if (ex is! Map) continue;
         final int setsCount = int.tryParse(ex['sets']?.toString() ?? '4') ?? 4;
         final int restSecs = int.tryParse(ex['rest']?.toString() ?? '60') ?? 60;
-        final double load =
-            double.tryParse(ex['load']?.toString().replaceAll(',', '.') ?? '0') ??
-                0;
+        final double load = double.tryParse(ex['load']?.toString() ?? '0') ?? 0;
 
         int reps = 10;
         final String repsStr = ex['reps']?.toString() ?? '10';
@@ -347,32 +324,54 @@ class _ActiveWorkoutViewState extends State<ActiveWorkoutView> {
     }
   }
 
-  Future<JsonMap?> _readSavedActiveSession() async {
+  Future<void> _saveActiveSessionState() async {
+    if (_isSaving || _activeExercises.isEmpty) return;
     try {
       final prefs = await SharedPreferences.getInstance();
-      final String? raw = prefs.getString(_activeSessionStorageKey);
-      if (raw == null || raw.isEmpty) return null;
-
-      final decoded = jsonDecode(raw);
-      if (decoded is! Map) return null;
-
-      final JsonMap data = JsonMap.from(decoded);
-      final List<dynamic> savedExercises = data['exercises'] as List? ?? [];
-      if (savedExercises.isEmpty) return null;
-
-      return data;
+      final WorkoutMap sessionData = {
+        'day': _sessionTitle,
+        'startTimeIso': _workoutStartTime.toIso8601String(),
+        'elapsedSeconds': _elapsedSeconds.value,
+        'isPaused': _isWorkoutPaused.value,
+        'lastSavedIso': DateTime.now().toIso8601String(),
+        'exercises': _activeExercises.map((e) => e.toMap()).toList(),
+      };
+      await prefs.setString(_activeSessionStorageKey, jsonEncode(sessionData));
     } catch (e) {
-      debugPrint('Erro ao ler sessão ativa salva: $e');
-      return null;
+      debugPrint('Erro no auto-save do treino em andamento: $e');
     }
   }
 
-  bool _applySavedSession(JsonMap data) {
+  Future<bool> _restoreActiveSessionIfAny() async {
     try {
+      final prefs = await SharedPreferences.getInstance();
+      final String? raw = prefs.getString(_activeSessionStorageKey);
+      if (raw == null || raw.isEmpty) return false;
+
+      final WorkoutMap data = WorkoutMap.from(jsonDecode(raw) as Map);
       final List<dynamic> savedExercises = data['exercises'] as List? ?? [];
       if (savedExercises.isEmpty) return false;
 
-      _sessionTitle = data['day']?.toString() ?? widget.day;
+      final String savedDay = data['day']?.toString().trim() ?? '';
+      final String requestedDay = widget.day.trim();
+      final bool isDifferentWorkout = savedDay.isNotEmpty &&
+          requestedDay.isNotEmpty &&
+          _formatTitle(savedDay).toLowerCase() !=
+              _formatTitle(requestedDay).toLowerCase() &&
+          widget.exercises.isNotEmpty;
+
+      if (isDifferentWorkout && mounted) {
+        final bool resumeSaved = await _askResumeConflictDialog(
+          savedTitle: _formatTitle(savedDay),
+          newTitle: _formatTitle(requestedDay),
+        );
+        if (!resumeSaved) {
+          await _clearActiveSessionState();
+          return false;
+        }
+      }
+
+      _sessionTitle = savedDay.isNotEmpty ? savedDay : widget.day;
       _workoutStartTime =
           DateTime.tryParse(data['startTimeIso']?.toString() ?? '') ??
               DateTime.now();
@@ -392,18 +391,18 @@ class _ActiveWorkoutViewState extends State<ActiveWorkoutView> {
         }
       }
 
-      _elapsedSeconds.value = savedElapsed;
-      _isWorkoutPaused.value = wasPaused;
-
       final List<ActiveExercise> restoredList = [];
       for (final item in savedExercises) {
         if (item is Map) {
-          restoredList.add(ActiveExercise.fromMap(JsonMap.from(item)));
+          restoredList.add(ActiveExercise.fromMap(WorkoutMap.from(item)));
         }
       }
-
       if (restoredList.isEmpty) return false;
+
+      _elapsedSeconds.value = savedElapsed;
+      _isWorkoutPaused.value = wasPaused;
       _activeExercises = restoredList;
+
       return true;
     } catch (e) {
       debugPrint('Erro ao restaurar sessão ativa: $e');
@@ -411,77 +410,47 @@ class _ActiveWorkoutViewState extends State<ActiveWorkoutView> {
     }
   }
 
-  Future<bool?> _askResumeDifferentSessionDialog(String savedDay) async {
+  Future<bool> _askResumeConflictDialog({
+    required String savedTitle,
+    required String newTitle,
+  }) async {
     final c = context.gym;
-    final String savedLabel = _formatTitleString(savedDay);
-    final String newLabel = _formatTitleString(widget.day);
-
-    return showDialog<bool>(
+    final bool? resume = await showDialog<bool>(
       context: context,
       barrierDismissible: false,
-      builder: (dialogContext) {
-        return AlertDialog(
-          backgroundColor: c.surfacePrimary,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(24),
-            side: BorderSide(color: c.borderSubtle),
-          ),
-          title: Row(
+      builder: (dialogContext) => AlertDialog(
+        backgroundColor: c.surfacePrimary,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(24),
+          side: BorderSide(color: c.borderSubtle),
+        ),
+        title: Text('Treino pausado encontrado', style: GymText.title3(c)),
+        content: Text(
+          'Você tem "$savedTitle" em andamento. Deseja retomar de onde parou ou iniciar "$newTitle"?',
+          style: GymText.subhead(c),
+        ),
+        actionsPadding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+        actions: [
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Icon(LucideIcons.bookmarkCheck, color: c.accent, size: 22),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Text(
-                  'Treino pausado encontrado',
-                  style: GymText.headline(c),
-                ),
+              ElevatedButton(
+                onPressed: () => Navigator.pop(dialogContext, true),
+                style: GymButtons.filled(c),
+                child: Text('Retomar $savedTitle'),
+              ),
+              const SizedBox(height: 10),
+              TextButton(
+                onPressed: () => Navigator.pop(dialogContext, false),
+                style: GymButtons.gray(c),
+                child: Text('Iniciar $newTitle'),
               ),
             ],
           ),
-          content: Text(
-            'Você tem "$savedLabel" salvo em andamento. Deseja retomar essa sessão ou começar "$newLabel"?',
-            style: GymText.subhead(c),
-          ),
-          actionsPadding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
-          actions: [
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                ElevatedButton(
-                  onPressed: () => Navigator.pop(dialogContext, false),
-                  style: GymButtons.filled(c),
-                  child: Text('Iniciar $newLabel'),
-                ),
-                const SizedBox(height: 10),
-                TextButton(
-                  onPressed: () => Navigator.pop(dialogContext, true),
-                  style: GymButtons.gray(c),
-                  child: Text('Retomar $savedLabel'),
-                ),
-              ],
-            ),
-          ],
-        );
-      },
+        ],
+      ),
     );
-  }
-
-  Future<void> _saveActiveSessionState() async {
-    if (_isSaving || _activeExercises.isEmpty) return;
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      final JsonMap sessionData = {
-        'day': _sessionTitle,
-        'startTimeIso': _workoutStartTime.toIso8601String(),
-        'elapsedSeconds': _elapsedSeconds.value,
-        'isPaused': _isWorkoutPaused.value,
-        'lastSavedIso': DateTime.now().toIso8601String(),
-        'exercises': _activeExercises.map((e) => e.toMap()).toList(),
-      };
-      await prefs.setString(_activeSessionStorageKey, jsonEncode(sessionData));
-    } catch (e) {
-      debugPrint('Erro no auto-save do treino em andamento: $e');
-    }
+    return resume ?? true;
   }
 
   Future<void> _clearActiveSessionState() async {
@@ -510,15 +479,15 @@ class _ActiveWorkoutViewState extends State<ActiveWorkoutView> {
       ];
       final String todayDayStr = daysOfWeek[DateTime.now().weekday - 1];
 
-      JsonMap plans = {};
+      WorkoutMap plans = {};
       final String? workoutsJson = prefs.getString('gym_workouts_$uid');
       if (workoutsJson != null) {
         try {
-          plans = JsonMap.from(jsonDecode(workoutsJson));
+          plans = WorkoutMap.from(jsonDecode(workoutsJson) as Map);
         } catch (_) {}
       }
 
-      final List<JsonMap> exercisesToSave = [];
+      final List<WorkoutMap> exercisesToSave = [];
       if (_activeExercises.isNotEmpty) {
         for (final ex in _activeExercises) {
           exercisesToSave.add({
@@ -535,7 +504,7 @@ class _ActiveWorkoutViewState extends State<ActiveWorkoutView> {
       } else {
         for (final item in widget.exercises) {
           if (item is Map) {
-            exercisesToSave.add(JsonMap.from(item));
+            exercisesToSave.add(WorkoutMap.from(item));
           }
         }
       }
@@ -543,7 +512,9 @@ class _ActiveWorkoutViewState extends State<ActiveWorkoutView> {
       plans[todayDayStr] = exercisesToSave;
       await prefs.setString('gym_workouts_$uid', jsonEncode(plans));
       await prefs.setString(
-          'workout_title_${uid}_$todayDayStr', _formattedHeaderTitle);
+        'workout_title_${uid}_$todayDayStr',
+        _formattedHeaderTitle,
+      );
 
       if (user != null) {
         FirebaseFirestore.instance
@@ -576,13 +547,10 @@ class _ActiveWorkoutViewState extends State<ActiveWorkoutView> {
           ),
           title: Row(
             children: [
-              Icon(LucideIcons.shieldAlert, color: c.accent, size: 24),
+              Icon(LucideIcons.shieldAlert, color: c.accent, size: 22),
               const SizedBox(width: 10),
               Expanded(
-                child: Text(
-                  'Treino em andamento',
-                  style: GymText.headline(c),
-                ),
+                child: Text('Treino em andamento', style: GymText.title3(c)),
               ),
             ],
           ),
@@ -590,7 +558,7 @@ class _ActiveWorkoutViewState extends State<ActiveWorkoutView> {
             'Suas séries e o cronômetro estão salvos automaticamente. Como deseja prosseguir?',
             style: GymText.subhead(c),
           ),
-          actionsPadding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
+          actionsPadding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
           actions: [
             Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -623,7 +591,8 @@ class _ActiveWorkoutViewState extends State<ActiveWorkoutView> {
                       Navigator.pop(context);
                     }
                   },
-                  icon: const Icon(LucideIcons.bookmarkCheck, size: 18),
+                  icon: Icon(LucideIcons.bookmarkCheck,
+                      color: c.textPrimary, size: 18),
                   label: const Text('Pausar e retomar depois'),
                   style: GymButtons.gray(c),
                 ),
@@ -688,7 +657,9 @@ class _ActiveWorkoutViewState extends State<ActiveWorkoutView> {
             if (!mounted) return;
             setState(() {
               _activeExercises.insert(
-                  index.clamp(0, _activeExercises.length), removed);
+                index.clamp(0, _activeExercises.length),
+                removed,
+              );
             });
             _saveAsPlannedWorkoutForToday();
             _saveActiveSessionState();
@@ -723,17 +694,17 @@ class _ActiveWorkoutViewState extends State<ActiveWorkoutView> {
             final pastName =
                 (pastEx['name'] ?? '').toString().trim().toLowerCase();
             if (pastName == targetName && pastEx['sets'] is List) {
-              final List<dynamic> pastSets = pastEx['sets'];
+              final List<dynamic> pastSets = pastEx['sets'] as List;
               for (int i = 0;
                   i < activeEx.sets.length && i < pastSets.length;
                   i++) {
-                final pastSet = pastSets[i];
-                if (pastSet is Map) {
-                  activeEx.sets[i].weight =
-                      double.tryParse(pastSet['weight']?.toString() ?? '0') ??
-                          0;
+                if (pastSets[i] is Map) {
+                  activeEx.sets[i].weight = double.tryParse(
+                          pastSets[i]['weight']?.toString() ?? '0') ??
+                      0;
                   activeEx.sets[i].reps =
-                      int.tryParse(pastSet['reps']?.toString() ?? '10') ?? 10;
+                      int.tryParse(pastSets[i]['reps']?.toString() ?? '10') ??
+                          10;
                 }
               }
               return true;
@@ -828,24 +799,23 @@ class _ActiveWorkoutViewState extends State<ActiveWorkoutView> {
             url,
             headers: {'Content-Type': 'application/json'},
             body: jsonEncode({
-              "contents": [
+              'contents': [
                 {
-                  "parts": [
-                    {"text": prompt}
+                  'parts': [
+                    {'text': prompt}
                   ]
                 }
               ],
-              "generationConfig": {"temperature": 0.3}
+              'generationConfig': {'temperature': 0.3}
             }),
           )
           .timeout(const Duration(seconds: 6));
 
       if (response.statusCode == 200) {
         final data = jsonDecode(response.body);
-        final String raw = data['candidates']?[0]?['content']?['parts']?[0]
-                ?['text']
-            ?.toString() ??
-            '';
+        final String raw =
+            data['candidates']?[0]?['content']?['parts']?[0]?['text']?.toString() ??
+                '';
         final List<String> parsed = raw
             .split(';')
             .map((s) => s.replaceAll('\n', '').trim())
@@ -889,7 +859,7 @@ class _ActiveWorkoutViewState extends State<ActiveWorkoutView> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text('Escolher por grupo muscular', style: GymText.footnote(c)),
+        Text('Grupo muscular', style: GymText.footnote(c)),
         const SizedBox(height: 10),
         SingleChildScrollView(
           scrollDirection: Axis.horizontal,
@@ -897,7 +867,7 @@ class _ActiveWorkoutViewState extends State<ActiveWorkoutView> {
             children: bodyParts.map((part) {
               final bool isSelected = selectedBodyPart == part;
               return Padding(
-                padding: const EdgeInsets.only(right: 8.0),
+                padding: const EdgeInsets.only(right: 8),
                 child: ChoiceChip(
                   label: Text(
                     part,
@@ -912,7 +882,8 @@ class _ActiveWorkoutViewState extends State<ActiveWorkoutView> {
                   showCheckmark: false,
                   selectedColor: c.accent,
                   backgroundColor: c.surfaceElevated,
-                  side: BorderSide(color: isSelected ? c.accent : c.borderSubtle),
+                  side:
+                      BorderSide(color: isSelected ? c.accent : c.borderSubtle),
                   shape: const StadiumBorder(),
                   onSelected: (_) {
                     HapticFeedback.selectionClick();
@@ -926,7 +897,7 @@ class _ActiveWorkoutViewState extends State<ActiveWorkoutView> {
         const SizedBox(height: 14),
         if (selectedBodyPart != null)
           ConstrainedBox(
-            constraints: const BoxConstraints(maxHeight: 300),
+            constraints: const BoxConstraints(maxHeight: 290),
             child: ListView.separated(
               shrinkWrap: true,
               keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
@@ -984,8 +955,8 @@ class _ActiveWorkoutViewState extends State<ActiveWorkoutView> {
                             actionLabel,
                             style: TextStyle(
                               color: c.accent,
-                              fontSize: 12,
-                              fontWeight: FontWeight.w700,
+                              fontSize: 13,
+                              fontWeight: FontWeight.w600,
                             ),
                           ),
                         ),
@@ -1012,7 +983,7 @@ class _ActiveWorkoutViewState extends State<ActiveWorkoutView> {
       backgroundColor: c.surfacePrimary,
       isScrollControlled: true,
       shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+        borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
       ),
       builder: (modalContext) {
         return StatefulBuilder(
@@ -1038,10 +1009,8 @@ class _ActiveWorkoutViewState extends State<ActiveWorkoutView> {
                             color: c.accent, size: 22),
                         const SizedBox(width: 10),
                         Expanded(
-                          child: Text(
-                            'Trocar exercício',
-                            style: GymText.title3(c),
-                          ),
+                          child: Text('Trocar exercício',
+                              style: GymText.title3(c)),
                         ),
                         IconButton(
                           tooltip: 'Fechar',
@@ -1100,7 +1069,7 @@ class _ActiveWorkoutViewState extends State<ActiveWorkoutView> {
                           children: suggestions.map((suggestion) {
                             return ActionChip(
                               backgroundColor: c.accentSoft,
-                              side: BorderSide(color: c.accent.withOpacity(0.35)),
+                              side: BorderSide(color: c.accent.withOpacity(0.3)),
                               shape: const StadiumBorder(),
                               label: Text(
                                 suggestion,
@@ -1120,23 +1089,22 @@ class _ActiveWorkoutViewState extends State<ActiveWorkoutView> {
                     const SizedBox(height: 16),
                     TextField(
                       controller: customNameCtrl,
-                      style: GymText.callout(c)
-                          .copyWith(fontWeight: FontWeight.w600),
+                      style: GymText.callout(c),
                       decoration: InputDecoration(
                         labelText: 'Ou digite outro exercício',
                         labelStyle: GymText.footnote(c),
                         filled: true,
                         fillColor: c.bgCanvas,
                         border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(16),
+                          borderRadius: BorderRadius.circular(14),
                           borderSide: BorderSide(color: c.borderSubtle),
                         ),
                         enabledBorder: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(16),
+                          borderRadius: BorderRadius.circular(14),
                           borderSide: BorderSide(color: c.borderSubtle),
                         ),
                         focusedBorder: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(16),
+                          borderRadius: BorderRadius.circular(14),
                           borderSide: BorderSide(color: c.accent, width: 1.5),
                         ),
                         suffixIcon: IconButton(
@@ -1145,7 +1113,9 @@ class _ActiveWorkoutViewState extends State<ActiveWorkoutView> {
                           onPressed: () {
                             if (customNameCtrl.text.trim().isNotEmpty) {
                               Navigator.pop(
-                                  modalContext, customNameCtrl.text.trim());
+                                modalContext,
+                                customNameCtrl.text.trim(),
+                              );
                             }
                           },
                         ),
@@ -1202,7 +1172,7 @@ class _ActiveWorkoutViewState extends State<ActiveWorkoutView> {
       backgroundColor: c.surfacePrimary,
       isScrollControlled: true,
       shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+        borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
       ),
       builder: (modalContext) {
         return StatefulBuilder(
@@ -1227,10 +1197,8 @@ class _ActiveWorkoutViewState extends State<ActiveWorkoutView> {
                         Icon(LucideIcons.plusCircle, color: c.accent, size: 22),
                         const SizedBox(width: 10),
                         Expanded(
-                          child: Text(
-                            'Adicionar exercício',
-                            style: GymText.title3(c),
-                          ),
+                          child: Text('Adicionar exercício',
+                              style: GymText.title3(c)),
                         ),
                         IconButton(
                           tooltip: 'Fechar',
@@ -1256,12 +1224,13 @@ class _ActiveWorkoutViewState extends State<ActiveWorkoutView> {
                       onSelectBodyPart: (part) =>
                           setModalState(() => selectedBodyPart = part),
                       onSelectExercise: (chosenExercise) {
-                        Navigator.pop(modalContext, <String, dynamic>{
+                        final WorkoutMap payload = {
                           'name': chosenExercise,
                           'sets': int.tryParse(setsCtrl.text) ?? 4,
                           'reps': int.tryParse(repsCtrl.text) ?? 10,
                           'rest': int.tryParse(restCtrl.text) ?? 60,
-                        });
+                        };
+                        Navigator.pop(modalContext, payload);
                       },
                       actionLabel: 'Adicionar',
                     ),
@@ -1273,25 +1242,24 @@ class _ActiveWorkoutViewState extends State<ActiveWorkoutView> {
                         Expanded(
                           child: TextField(
                             controller: nameCtrl,
-                            style: GymText.callout(c)
-                                .copyWith(fontWeight: FontWeight.w600),
+                            style: GymText.callout(c),
                             decoration: InputDecoration(
                               hintText: 'Ou digite outro exercício...',
                               hintStyle: GymText.subhead(c),
                               filled: true,
                               fillColor: c.bgCanvas,
                               contentPadding: const EdgeInsets.symmetric(
-                                  horizontal: 16, vertical: 14),
+                                  horizontal: 14, vertical: 14),
                               border: OutlineInputBorder(
-                                borderRadius: BorderRadius.circular(24),
+                                borderRadius: BorderRadius.circular(14),
                                 borderSide: BorderSide(color: c.borderSubtle),
                               ),
                               enabledBorder: OutlineInputBorder(
-                                borderRadius: BorderRadius.circular(24),
+                                borderRadius: BorderRadius.circular(14),
                                 borderSide: BorderSide(color: c.borderSubtle),
                               ),
                               focusedBorder: OutlineInputBorder(
-                                borderRadius: BorderRadius.circular(24),
+                                borderRadius: BorderRadius.circular(14),
                                 borderSide:
                                     BorderSide(color: c.accent, width: 1.5),
                               ),
@@ -1302,12 +1270,13 @@ class _ActiveWorkoutViewState extends State<ActiveWorkoutView> {
                         ElevatedButton(
                           onPressed: () {
                             if (nameCtrl.text.trim().isEmpty) return;
-                            Navigator.pop(modalContext, <String, dynamic>{
+                            final WorkoutMap payload = {
                               'name': nameCtrl.text.trim(),
                               'sets': int.tryParse(setsCtrl.text) ?? 4,
                               'reps': int.tryParse(repsCtrl.text) ?? 10,
                               'rest': int.tryParse(restCtrl.text) ?? 60,
-                            });
+                            };
+                            Navigator.pop(modalContext, payload);
                           },
                           style: GymButtons.filled(c).copyWith(
                             padding: const WidgetStatePropertyAll(
@@ -1327,11 +1296,9 @@ class _ActiveWorkoutViewState extends State<ActiveWorkoutView> {
       },
     ).then((result) async {
       if (result is Map) {
-        final int setsCount = int.tryParse(result['sets']?.toString() ?? '4') ?? 4;
-        final int repsCount =
-            int.tryParse(result['reps']?.toString() ?? '10') ?? 10;
-        final int restSecs =
-            int.tryParse(result['rest']?.toString() ?? '60') ?? 60;
+        final int setsCount = (result['sets'] as int?) ?? 4;
+        final int repsCount = (result['reps'] as int?) ?? 10;
+        final int restSecs = (result['rest'] as int?) ?? 60;
 
         final newEx = ActiveExercise(
           name: result['name'].toString(),
@@ -1354,6 +1321,258 @@ class _ActiveWorkoutViewState extends State<ActiveWorkoutView> {
     });
   }
 
+  /// Tira foto de uma máquina/equipamento na academia, identifica com IA e adiciona ao treino
+  Future<void> _identifyMachineByPhoto() async {
+    HapticFeedback.selectionClick();
+    final c = context.gym;
+
+    final ImageSource? source = await showModalBottomSheet<ImageSource>(
+      context: context,
+      backgroundColor: c.surfacePrimary,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (sheetCtx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 12, 20, 20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              _buildSheetGrabber(c),
+              Text('Identificar máquina por foto', style: GymText.title3(c)),
+              const SizedBox(height: 6),
+              Text(
+                'Aponte para o aparelho e a IA descobre o exercício para adicionar direto ao seu treino.',
+                textAlign: TextAlign.center,
+                style: GymText.footnote(c),
+              ),
+              const SizedBox(height: 18),
+              Row(
+                children: [
+                  Expanded(
+                    child: ElevatedButton.icon(
+                      onPressed: () =>
+                          Navigator.pop(sheetCtx, ImageSource.camera),
+                      icon: const Icon(LucideIcons.camera, size: 18),
+                      label: const Text('Câmera'),
+                      style: GymButtons.filled(c),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: TextButton.icon(
+                      onPressed: () =>
+                          Navigator.pop(sheetCtx, ImageSource.gallery),
+                      icon: const Icon(LucideIcons.image, size: 18),
+                      label: const Text('Galeria'),
+                      style: GymButtons.gray(c),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+
+    if (source == null || !mounted) return;
+
+    final picker = ImagePicker();
+    final XFile? photo = await picker.pickImage(
+      source: source,
+      imageQuality: 75,
+      maxWidth: 1280,
+    );
+    if (photo == null || !mounted) return;
+
+    showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => Center(
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 24),
+          decoration: BoxDecoration(
+            color: c.surfacePrimary,
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(color: c.borderSubtle),
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              CircularProgressIndicator(color: c.accent),
+              const SizedBox(height: 14),
+              Text(
+                'Identificando equipamento...',
+                style: GymText.headline(c)
+                    .copyWith(fontSize: 15, decoration: TextDecoration.none),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+
+    try {
+      final bytes = await photo.readAsBytes();
+      final result = await AiCoachService.identifyMachineExercise(bytes);
+      if (!mounted) return;
+      Navigator.pop(context); // Fecha loading
+
+      final nameCtrl = TextEditingController(text: result.exerciseName);
+      final setsCtrl = TextEditingController(text: result.sets.toString());
+      final repsCtrl = TextEditingController(text: result.reps.toString());
+      final restCtrl =
+          TextEditingController(text: result.restSeconds.toString());
+
+      final bool? confirm = await showModalBottomSheet<bool>(
+        context: context,
+        backgroundColor: c.surfacePrimary,
+        isScrollControlled: true,
+        shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
+        ),
+        builder: (modalCtx) => Padding(
+          padding: EdgeInsets.only(
+            left: 22,
+            right: 22,
+            top: 12,
+            bottom: MediaQuery.of(modalCtx).viewInsets.bottom + 24,
+          ),
+          child: SingleChildScrollView(
+            keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                _buildSheetGrabber(c),
+                Row(
+                  children: [
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(14),
+                      child: Image.memory(
+                        bytes,
+                        width: 72,
+                        height: 72,
+                        fit: BoxFit.cover,
+                      ),
+                    ),
+                    const SizedBox(width: 14),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 8, vertical: 3),
+                            decoration: BoxDecoration(
+                              color: c.accentSoft,
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: Text(
+                              result.muscleGroup,
+                              style: GymText.caption2(c)
+                                  .copyWith(color: c.accent),
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          Text(result.machineName, style: GymText.headline(c)),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                Text(result.tip, style: GymText.footnote(c)),
+                const SizedBox(height: 14),
+                TextField(
+                  controller: nameCtrl,
+                  style: GymText.callout(c),
+                  decoration: InputDecoration(
+                    labelText: 'Nome do exercício no treino',
+                    labelStyle: GymText.footnote(c),
+                    filled: true,
+                    fillColor: c.bgCanvas,
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(14),
+                      borderSide: BorderSide(color: c.borderSubtle),
+                    ),
+                    enabledBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(14),
+                      borderSide: BorderSide(color: c.borderSubtle),
+                    ),
+                    focusedBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(14),
+                      borderSide: BorderSide(color: c.accent, width: 1.5),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    _buildSmallParamInput(c, 'Séries', setsCtrl),
+                    const SizedBox(width: 10),
+                    _buildSmallParamInput(c, 'Reps', repsCtrl),
+                    const SizedBox(width: 10),
+                    _buildSmallParamInput(c, 'Descanso (s)', restCtrl),
+                  ],
+                ),
+                const SizedBox(height: 18),
+                SizedBox(
+                  width: double.infinity,
+                  child: ElevatedButton.icon(
+                    onPressed: () => Navigator.pop(modalCtx, true),
+                    icon: const Icon(LucideIcons.plus, size: 18),
+                    label: const Text('Adicionar ao treino'),
+                    style: GymButtons.filled(c),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+
+      if (confirm == true && nameCtrl.text.trim().isNotEmpty) {
+        final newEx = ActiveExercise(
+          name: nameCtrl.text.trim(),
+          sets: List.generate(
+            int.tryParse(setsCtrl.text) ?? 4,
+            (_) => ActiveSet(
+              isCompleted: false,
+              weight: 0,
+              reps: int.tryParse(repsCtrl.text) ?? 12,
+            ),
+          ),
+          restSeconds: int.tryParse(restCtrl.text) ?? 60,
+          showMedia: true,
+        );
+
+        await _loadHistoryForSingleExercise(newEx);
+        if (mounted) {
+          setState(() => _activeExercises.add(newEx));
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text('"${newEx.name}" adicionado ao treino.'),
+              backgroundColor: c.signalSuccess,
+            ),
+          );
+        }
+        await _saveAsPlannedWorkoutForToday();
+        await _saveActiveSessionState();
+      }
+    } catch (e) {
+      if (!mounted) return;
+      Navigator.pop(context);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(e.toString().replaceAll('Exception: ', '')),
+          backgroundColor: c.signalDestructive,
+        ),
+      );
+    }
+  }
+
   Widget _buildSmallParamInput(
       GymColors c, String label, TextEditingController controller) {
     return Expanded(
@@ -1373,15 +1592,15 @@ class _ActiveWorkoutViewState extends State<ActiveWorkoutView> {
           contentPadding:
               const EdgeInsets.symmetric(vertical: 12, horizontal: 8),
           border: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(14),
+            borderRadius: BorderRadius.circular(12),
             borderSide: BorderSide(color: c.borderSubtle),
           ),
           enabledBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(14),
+            borderRadius: BorderRadius.circular(12),
             borderSide: BorderSide(color: c.borderSubtle),
           ),
           focusedBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(14),
+            borderRadius: BorderRadius.circular(12),
             borderSide: BorderSide(color: c.accent, width: 1.5),
           ),
         ),
@@ -1422,11 +1641,11 @@ class _ActiveWorkoutViewState extends State<ActiveWorkoutView> {
           showDialog(
             context: context,
             barrierDismissible: false,
-            builder: (dialogContext) => AlertDialog(
+            builder: (_) => AlertDialog(
               backgroundColor: c.surfacePrimary,
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(24),
-                side: BorderSide(color: c.signalSuccess.withOpacity(0.45)),
+                side: BorderSide(color: c.signalSuccess.withOpacity(0.5)),
               ),
               title: Center(
                 child: Container(
@@ -1440,23 +1659,32 @@ class _ActiveWorkoutViewState extends State<ActiveWorkoutView> {
                       color: c.signalSuccess, size: 28),
                 ),
               ),
-              content: Text(
-                'Descanso concluído!',
-                textAlign: TextAlign.center,
-                style: GymText.title2(c),
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    'Descanso concluído',
+                    textAlign: TextAlign.center,
+                    style: GymText.title2(c),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    'Hora de partir para a próxima série.',
+                    textAlign: TextAlign.center,
+                    style: GymText.subhead(c),
+                  ),
+                ],
               ),
-              actionsPadding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
+              actionsPadding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
               actions: [
                 SizedBox(
                   width: double.infinity,
                   child: ElevatedButton(
                     onPressed: () {
                       FlutterRingtonePlayer().stop();
-                      Navigator.pop(dialogContext);
+                      Navigator.pop(context);
                     },
-                    style: GymButtons.filled(c).copyWith(
-                      backgroundColor: WidgetStatePropertyAll(c.signalSuccess),
-                    ),
+                    style: GymButtons.filled(c),
                     child: const Text('Próxima série'),
                   ),
                 ),
@@ -1483,9 +1711,9 @@ class _ActiveWorkoutViewState extends State<ActiveWorkoutView> {
       backgroundColor: c.surfacePrimary,
       isScrollControlled: true,
       shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+        borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
       ),
-      builder: (modalContext) {
+      builder: (context) {
         return FutureBuilder<String>(
           future: AiWorkoutService.explainExercise(exerciseName),
           builder: (context, snapshot) {
@@ -1497,7 +1725,7 @@ class _ActiveWorkoutViewState extends State<ActiveWorkoutView> {
                 left: 22,
                 right: 22,
                 top: 12,
-                bottom: MediaQuery.of(modalContext).viewInsets.bottom + 24,
+                bottom: MediaQuery.of(context).viewInsets.bottom + 24,
               ),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
@@ -1511,13 +1739,13 @@ class _ActiveWorkoutViewState extends State<ActiveWorkoutView> {
                       Expanded(
                         child: Text(
                           'Execução: $exerciseName',
-                          style: GymText.headline(c),
+                          style: GymText.title3(c),
                         ),
                       ),
                       IconButton(
                         tooltip: 'Fechar',
                         icon: Icon(LucideIcons.x, color: c.textSecondary),
-                        onPressed: () => Navigator.pop(modalContext),
+                        onPressed: () => Navigator.pop(context),
                       ),
                     ],
                   ),
@@ -1527,8 +1755,8 @@ class _ActiveWorkoutViewState extends State<ActiveWorkoutView> {
                   if (snapshot.connectionState == ConnectionState.waiting)
                     Padding(
                       padding: const EdgeInsets.symmetric(vertical: 24),
-                      child:
-                          Center(child: CircularProgressIndicator(color: c.accent)),
+                      child: Center(
+                          child: CircularProgressIndicator(color: c.accent)),
                     )
                   else if (snapshot.hasError)
                     Text(
@@ -1552,7 +1780,7 @@ class _ActiveWorkoutViewState extends State<ActiveWorkoutView> {
                     padding: const EdgeInsets.all(12),
                     decoration: BoxDecoration(
                       color: c.bgCanvas,
-                      borderRadius: BorderRadius.circular(14),
+                      borderRadius: BorderRadius.circular(12),
                       border: Border.all(color: c.borderSubtle),
                     ),
                     child: SelectableText(
@@ -1580,10 +1808,10 @@ class _ActiveWorkoutViewState extends State<ActiveWorkoutView> {
     final user = FirebaseAuth.instance.currentUser;
     final uid = user?.uid ?? 'default';
 
-    final List<JsonMap> finalExercises = [];
+    final List<WorkoutMap> finalExercises = [];
 
     for (final ex in _activeExercises) {
-      final List<JsonMap> finalSets = [];
+      final List<WorkoutMap> finalSets = [];
       for (final set in ex.sets) {
         finalSets.add({
           'isCompleted': set.isCompleted,
@@ -1622,7 +1850,7 @@ class _ActiveWorkoutViewState extends State<ActiveWorkoutView> {
         durationMinutes: durationMinutes,
       );
 
-      final JsonMap workoutData = {
+      final WorkoutMap workoutData = {
         'name': _formattedHeaderTitle,
         'dateIso': endTime.toIso8601String(),
         'userUid': uid,
@@ -1687,7 +1915,6 @@ class _ActiveWorkoutViewState extends State<ActiveWorkoutView> {
   @override
   Widget build(BuildContext context) {
     final c = context.gym;
-    final bool reduceMotion = MediaQuery.disableAnimationsOf(context);
 
     if (_isLoading) {
       return Scaffold(
@@ -1703,14 +1930,13 @@ class _ActiveWorkoutViewState extends State<ActiveWorkoutView> {
 
     return PopScope(
       canPop: false,
-      onPopInvoked: (didPop) {
+      onPopInvokedWithResult: (didPop, _) {
         if (!didPop) {
           _showExitProtectionDialog();
         }
       },
       child: GestureDetector(
         onTap: () => FocusScope.of(context).unfocus(),
-        behavior: HitTestBehavior.translucent,
         child: Scaffold(
           backgroundColor: c.bgCanvas,
           body: SafeArea(
@@ -1726,7 +1952,7 @@ class _ActiveWorkoutViewState extends State<ActiveWorkoutView> {
                   ),
                   child: Center(
                     child: ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 780),
+                      constraints: const BoxConstraints(maxWidth: 760),
                       child: Column(
                         children: [
                           Row(
@@ -1745,8 +1971,7 @@ class _ActiveWorkoutViewState extends State<ActiveWorkoutView> {
                                     Text(
                                       '$doneSets de $allSets séries concluídas',
                                       style: GymTheme.tabular(
-                                        GymText.footnote(c),
-                                      ),
+                                          GymText.footnote(c)),
                                     ),
                                   ],
                                 ),
@@ -1754,7 +1979,7 @@ class _ActiveWorkoutViewState extends State<ActiveWorkoutView> {
                               const SizedBox(width: 12),
                               ValueListenableBuilder<bool>(
                                 valueListenable: _isWorkoutPaused,
-                                builder: (context, isPaused, child) {
+                                builder: (context, isPaused, _) {
                                   return Row(
                                     children: [
                                       Column(
@@ -1763,14 +1988,14 @@ class _ActiveWorkoutViewState extends State<ActiveWorkoutView> {
                                         children: [
                                           ValueListenableBuilder<int>(
                                             valueListenable: _elapsedSeconds,
-                                            builder: (context, elapsed, child) {
+                                            builder: (context, elapsed, _) {
                                               return Text(
                                                 _formatTime(elapsed),
                                                 style: GymTheme.tabular(
                                                   TextStyle(
                                                     color: isPaused
                                                         ? c.signalEnergy
-                                                        : c.accent,
+                                                        : c.textPrimary,
                                                     fontSize: 26,
                                                     fontWeight: FontWeight.w700,
                                                     height: 1.0,
@@ -1782,7 +2007,11 @@ class _ActiveWorkoutViewState extends State<ActiveWorkoutView> {
                                           const SizedBox(height: 3),
                                           Text(
                                             isPaused ? 'Pausado' : 'Tempo',
-                                            style: GymText.caption2(c),
+                                            style: GymText.caption2(c).copyWith(
+                                              color: isPaused
+                                                  ? c.signalEnergy
+                                                  : c.textSecondary,
+                                            ),
                                           ),
                                         ],
                                       ),
@@ -1826,9 +2055,7 @@ class _ActiveWorkoutViewState extends State<ActiveWorkoutView> {
                             borderRadius: BorderRadius.circular(4),
                             child: TweenAnimationBuilder<double>(
                               tween: Tween<double>(begin: 0, end: progress),
-                              duration: reduceMotion
-                                  ? Duration.zero
-                                  : const Duration(milliseconds: 260),
+                              duration: const Duration(milliseconds: 280),
                               curve: Curves.easeOutCubic,
                               builder: (context, value, _) {
                                 return LinearProgressIndicator(
@@ -1836,7 +2063,8 @@ class _ActiveWorkoutViewState extends State<ActiveWorkoutView> {
                                   minHeight: 5,
                                   backgroundColor: c.surfaceElevated,
                                   valueColor: AlwaysStoppedAnimation<Color>(
-                                      c.signalSuccess),
+                                    c.signalSuccess,
+                                  ),
                                 );
                               },
                             ),
@@ -1850,7 +2078,7 @@ class _ActiveWorkoutViewState extends State<ActiveWorkoutView> {
                 // --- BARRA DE DESCANSO ATIVO ---
                 ValueListenableBuilder<bool>(
                   valueListenable: _isResting,
-                  builder: (context, isResting, child) {
+                  builder: (context, isResting, _) {
                     if (!isResting) return const SizedBox.shrink();
                     return Container(
                       width: double.infinity,
@@ -1859,7 +2087,7 @@ class _ActiveWorkoutViewState extends State<ActiveWorkoutView> {
                       color: c.accentSoft,
                       child: Center(
                         child: ConstrainedBox(
-                          constraints: const BoxConstraints(maxWidth: 780),
+                          constraints: const BoxConstraints(maxWidth: 760),
                           child: Row(
                             mainAxisAlignment: MainAxisAlignment.spaceBetween,
                             children: [
@@ -1875,7 +2103,7 @@ class _ActiveWorkoutViewState extends State<ActiveWorkoutView> {
                                   Text('Descanso ', style: GymText.footnote(c)),
                                   ValueListenableBuilder<int>(
                                     valueListenable: _restTime,
-                                    builder: (context, restSecs, child) {
+                                    builder: (context, restSecs, _) {
                                       return Text(
                                         _formatTime(restSecs),
                                         style: GymTheme.tabular(
@@ -1898,15 +2126,15 @@ class _ActiveWorkoutViewState extends State<ActiveWorkoutView> {
                                       onPressed: () => _addRestSeconds(15),
                                       style: TextButton.styleFrom(
                                         padding: const EdgeInsets.symmetric(
-                                            horizontal: 14),
+                                            horizontal: 12),
                                         shape: const StadiumBorder(),
                                       ),
                                       child: Text(
                                         '+15s',
                                         style: TextStyle(
                                           color: c.textPrimary,
-                                          fontWeight: FontWeight.w700,
-                                          fontSize: 13,
+                                          fontWeight: FontWeight.w600,
+                                          fontSize: 14,
                                         ),
                                       ),
                                     ),
@@ -1931,8 +2159,8 @@ class _ActiveWorkoutViewState extends State<ActiveWorkoutView> {
                                         'Pular',
                                         style: TextStyle(
                                           color: c.signalDestructive,
-                                          fontWeight: FontWeight.w700,
-                                          fontSize: 13,
+                                          fontWeight: FontWeight.w600,
+                                          fontSize: 14,
                                         ),
                                       ),
                                     ),
@@ -1951,26 +2179,39 @@ class _ActiveWorkoutViewState extends State<ActiveWorkoutView> {
                 Expanded(
                   child: Center(
                     child: ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 780),
+                      constraints: const BoxConstraints(maxWidth: 760),
                       child: ListView.builder(
                         keyboardDismissBehavior:
                             ScrollViewKeyboardDismissBehavior.onDrag,
-                        padding: const EdgeInsets.fromLTRB(20, 20, 20, 24),
+                        padding: const EdgeInsets.fromLTRB(20, 20, 20, 28),
                         itemCount: _activeExercises.length + 1,
                         itemBuilder: (context, index) {
                           if (index == _activeExercises.length) {
                             return Padding(
                               padding:
                                   const EdgeInsets.only(top: 4, bottom: 16),
-                              child: SizedBox(
-                                width: double.infinity,
-                                child: TextButton.icon(
-                                  onPressed: _showAddExerciseModal,
-                                  icon: const Icon(LucideIcons.plusCircle,
-                                      size: 20),
-                                  label: const Text('Adicionar exercício'),
-                                  style: GymButtons.tinted(c),
-                                ),
+                              child: Row(
+                                children: [
+                                  Expanded(
+                                    child: TextButton.icon(
+                                      onPressed: _showAddExerciseModal,
+                                      icon: const Icon(LucideIcons.plusCircle,
+                                          size: 19),
+                                      label: const Text('Adicionar'),
+                                      style: GymButtons.tinted(c),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                    child: TextButton.icon(
+                                      onPressed: _identifyMachineByPhoto,
+                                      icon: const Icon(LucideIcons.camera,
+                                          size: 19),
+                                      label: const Text('Foto da máquina'),
+                                      style: GymButtons.gray(c),
+                                    ),
+                                  ),
+                                ],
                               ),
                             );
                           }
@@ -2012,14 +2253,14 @@ class _ActiveWorkoutViewState extends State<ActiveWorkoutView> {
                                       icon: Icon(Icons.more_horiz_rounded,
                                           color: c.textSecondary),
                                       shape: RoundedRectangleBorder(
-                                        borderRadius: BorderRadius.circular(16),
+                                        borderRadius: BorderRadius.circular(14),
                                       ),
                                       onSelected: (value) {
                                         if (value == 'swap') {
                                           _showSwapExerciseModal(index);
                                         } else if (value == 'media') {
-                                          setState(
-                                              () => ex.showMedia = !ex.showMedia);
+                                          setState(() =>
+                                              ex.showMedia = !ex.showMedia);
                                           _saveActiveSessionState();
                                         } else if (value == 'delete') {
                                           _removeExerciseWithUndo(index);
@@ -2143,7 +2384,7 @@ class _ActiveWorkoutViewState extends State<ActiveWorkoutView> {
                                       borderRadius: BorderRadius.circular(14),
                                       border: Border.all(
                                         color: setItem.isCompleted
-                                            ? c.signalSuccess.withOpacity(0.45)
+                                            ? c.signalSuccess.withOpacity(0.5)
                                             : c.borderSubtle,
                                       ),
                                     ),
@@ -2156,10 +2397,11 @@ class _ActiveWorkoutViewState extends State<ActiveWorkoutView> {
                                               'Concluir série ${setIndex + 1} de ${ex.name}',
                                           child: InkWell(
                                             borderRadius:
-                                                BorderRadius.circular(12),
+                                                BorderRadius.circular(22),
                                             onTap: () {
                                               HapticFeedback.lightImpact();
-                                              setState(() => setItem.isCompleted =
+                                              setState(() => setItem
+                                                      .isCompleted =
                                                   !setItem.isCompleted);
                                               _saveActiveSessionState();
                                               if (setItem.isCompleted) {
@@ -2173,10 +2415,8 @@ class _ActiveWorkoutViewState extends State<ActiveWorkoutView> {
                                               height: 44,
                                               child: Center(
                                                 child: AnimatedContainer(
-                                                  duration: reduceMotion
-                                                      ? Duration.zero
-                                                      : const Duration(
-                                                          milliseconds: 160),
+                                                  duration: const Duration(
+                                                      milliseconds: 160),
                                                   width: 26,
                                                   height: 26,
                                                   decoration: BoxDecoration(
@@ -2299,7 +2539,7 @@ class _ActiveWorkoutViewState extends State<ActiveWorkoutView> {
 
                                 const SizedBox(height: 4),
                                 SizedBox(
-                                  height: 44,
+                                  height: 42,
                                   child: TextButton.icon(
                                     onPressed: () {
                                       HapticFeedback.selectionClick();
@@ -2341,13 +2581,13 @@ class _ActiveWorkoutViewState extends State<ActiveWorkoutView> {
                 GymGlassBar(
                   padding: EdgeInsets.fromLTRB(
                     20,
-                    14,
+                    12,
                     20,
                     MediaQuery.of(context).padding.bottom + 14,
                   ),
                   child: Center(
                     child: ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 780),
+                      constraints: const BoxConstraints(maxWidth: 760),
                       child: Row(
                         children: [
                           Expanded(

@@ -1,12 +1,18 @@
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
+import '../services/ai_coach_service.dart';
+import '../services/encrypted_photo_service.dart';
 import '../services/update_service.dart';
 import '../theme/gym_theme.dart';
+
+typedef ProfileFeature = Map<String, String>;
+typedef ChangelogEntry = Map<String, dynamic>;
 
 class ProfileView extends StatefulWidget {
   const ProfileView({super.key});
@@ -18,15 +24,21 @@ class ProfileView extends StatefulWidget {
 class _ProfileViewState extends State<ProfileView> {
   bool _isLoading = true;
   bool _isSaving = false;
+  bool _isGeneratingWeek = false;
   bool _isCheckingUpdate = false;
   bool _obscureApiKey = true;
+  bool _usePhotosInAi = false;
 
   String _userName = 'Atleta';
   String _userEmail = '';
   String _selectedGoal = 'Hipertrofia';
+  String _activityLevel = 'Sedentário';
+  final Set<String> _trainingDays = {'Seg', 'Qua', 'Sex'};
+  List<DecryptedBodyPhoto> _encryptedPhotos = [];
 
   final TextEditingController _ageCtrl = TextEditingController();
   final TextEditingController _weightCtrl = TextEditingController();
+  final TextEditingController _heightCtrl = TextEditingController();
   final TextEditingController _apiKeyCtrl = TextEditingController();
 
   static const List<String> _goalOptions = [
@@ -37,46 +49,56 @@ class _ProfileViewState extends State<ProfileView> {
     'Condicionamento',
   ];
 
-  static const List<Map<String, String>> _appFeatures = [
+  static const List<ProfileFeature> _appFeatures = [
+    {
+      'title': 'Planejador Semanal com IA + IMC',
+      'desc':
+          'Monta toda a sua semana de treinos respeitando seus dias marcados, IMC, nível de sedentarismo e objetivo.',
+    },
+    {
+      'title': 'Avaliação por fotos criptografadas (Opcional)',
+      'desc':
+          'Fotos armazenadas localmente com criptografia AES-256 e chave no Android Keystore, nunca enviadas para a nuvem.',
+    },
+    {
+      'title': 'Identificação de máquinas por foto',
+      'desc':
+          'Tire foto de qualquer aparelho no meio do treino para a IA identificar o exercício e adicioná-lo automaticamente.',
+    },
     {
       'title': 'Treino ativo com persistência e proteção',
       'desc':
-          'Auto-save em tempo real das séries, cargas e cronômetro, trava contra deslize acidental e retomada de onde você parou.',
+          'Auto-save em tempo real das séries, cargas e cronômetro, trava contra fechamento acidental e retomada imediata.',
     },
     {
-      'title': 'Troca rápida de aparelhos + Catálogo visual',
+      'title': 'Google Health Connect + Progresso',
       'desc':
-          'Substitua máquinas ocupadas com sugestões da IA ou navegue por grupo muscular com demonstrações animadas.',
+          'Sincronização de treinos e calorias estimadas por IA, gráfico de volume semanal e histórico seguro com Desfazer.',
     },
     {
-      'title': 'Inteligência Artificial (Gemini)',
+      'title': 'Design Liquid Glass e Atualizações OTA',
       'desc':
-          'Geração de treinos personalizados, leitura de fichas por foto/print, dicas de execução e estimativa de gasto calórico.',
-    },
-    {
-      'title': 'Google Health Connect',
-      'desc':
-          'Sincronização de sessões de musculação com calorias ativas e leitura de passos com filtro inteligente de fonte.',
-    },
-    {
-      'title': 'Progresso e Histórico seguro',
-      'desc':
-          'Gráfico de volume dos últimos 7 dias, histórico detalhado na nuvem, trava de confirmação ao apagar e botão Desfazer.',
-    },
-    {
-      'title': 'Design adaptativo Liquid Glass e OTA',
-      'desc':
-          'Modo Claro, Escuro e Sistema, layout responsivo para celular/tablet, exportação em CSV e atualizações OTA pelo GitHub.',
+          'Modo Claro, Escuro e Sistema, cápsula flutuante translúcida, exportação CSV e atualizações OTA via GitHub.',
     },
   ];
 
-  static const List<Map<String, dynamic>> _changelog = [
+  static const List<ChangelogEntry> _changelog = [
     {
-      'version': 'v1.2.0',
+      'version': 'v1.3.0',
       'tag': 'Atual',
       'items': [
+        'Avaliação inicial para novos usuários com cálculo de IMC, nível de atividade e dias da semana.',
+        'Planejador semanal completo por IA respeitando exatamente os dias marcados.',
+        'Suporte opcional a fotos físicas criptografadas localmente (AES-256) para personalização do treino.',
+        'Reconhecimento de máquinas/equipamentos por foto diretamente dentro do treino ativo.',
+      ],
+    },
+    {
+      'version': 'v1.2.0',
+      'tag': 'Liquid Glass & OTA',
+      'items': [
         'Barra flutuante e lateral com efeito Liquid Glass real (edge-to-edge sem bloco preto).',
-        'Atualizações OTA conectadas diretamente ao GitHub Releases com build automático.',
+        'Atualizações OTA conectadas ao GitHub Releases com build automático.',
         'Nova seção "Sobre o aplicativo" com lista completa de funções e histórico de versões.',
       ],
     },
@@ -86,17 +108,8 @@ class _ProfileViewState extends State<ProfileView> {
       'items': [
         'Novo Design System com suporte a Modo Claro, Escuro e Sistema.',
         'Persistência automática de treino em andamento e resolução de conflito de sessões pausadas.',
-        'Catálogo visual por grupo muscular com mini-vídeos animados.',
+        'Catálogo visual por grupo muscular com demonstrações animadas.',
         'Trava de confirmação ao deslizar no histórico + recuperação por Desfazer.',
-        'Filtro por aplicativo no Health Connect para evitar soma duplicada de passos.',
-      ],
-    },
-    {
-      'version': 'v1.0.0',
-      'tag': 'Base',
-      'items': [
-        'Planejamento semanal de treinos, cronômetro de treino e temporizador de descanso.',
-        'Integração com Firebase Auth, Firestore e Gemini IA.',
       ],
     },
   ];
@@ -111,6 +124,7 @@ class _ProfileViewState extends State<ProfileView> {
   void dispose() {
     _ageCtrl.dispose();
     _weightCtrl.dispose();
+    _heightCtrl.dispose();
     _apiKeyCtrl.dispose();
     super.dispose();
   }
@@ -122,6 +136,14 @@ class _ProfileViewState extends State<ProfileView> {
       if (option.toLowerCase() == lower) return option;
     }
     return 'Hipertrofia';
+  }
+
+  String _normalizeActivity(String? raw) {
+    if (raw == null || raw.trim().isEmpty) return 'Sedentário';
+    for (final level in AiCoachService.activityLevels) {
+      if (level.toLowerCase() == raw.trim().toLowerCase()) return level;
+    }
+    return 'Sedentário';
   }
 
   Future<void> _loadProfile() async {
@@ -136,7 +158,10 @@ class _ProfileViewState extends State<ProfileView> {
 
     String? age = prefs.getString('userAge') ?? prefs.getString('age');
     String? weight = prefs.getString('userWeight') ?? prefs.getString('weight');
+    String? height = prefs.getString('userHeight');
     String? goal = prefs.getString('userGoal');
+    String? activity = prefs.getString('userActivityLevel');
+    List<String>? savedDays = prefs.getStringList('userTrainingDays');
     final String apiKey = prefs.getString('apiKey') ?? '';
 
     if (user != null) {
@@ -148,7 +173,15 @@ class _ProfileViewState extends State<ProfileView> {
           name ??= data['name']?.toString();
           age ??= data['age']?.toString();
           weight ??= data['weight']?.toString();
+          height ??= data['height']?.toString();
           goal ??= data['goal']?.toString();
+          activity ??= data['activityLevel']?.toString();
+          if ((savedDays == null || savedDays.isEmpty) &&
+              data['trainingDays'] is List) {
+            savedDays = (data['trainingDays'] as List)
+                .map((e) => e.toString())
+                .toList();
+          }
         }
       } catch (e) {
         debugPrint('Erro ao carregar perfil do Firestore: $e');
@@ -161,18 +194,34 @@ class _ProfileViewState extends State<ProfileView> {
 
     _ageCtrl.text = age ?? '';
     _weightCtrl.text = weight ?? '';
+    _heightCtrl.text = height ?? '';
     _selectedGoal = _normalizeGoal(goal);
+    _activityLevel = _normalizeActivity(activity);
     _apiKeyCtrl.text = apiKey;
 
+    if (savedDays != null && savedDays.isNotEmpty) {
+      _trainingDays
+        ..clear()
+        ..addAll(savedDays.where((d) => AiCoachService.weekDays.contains(d)));
+    }
+
+    final photos = await EncryptedPhotoService.loadDecryptedPhotos();
+
     if (mounted) {
-      setState(() => _isLoading = false);
+      setState(() {
+        _encryptedPhotos = photos;
+        _usePhotosInAi = photos.isNotEmpty;
+        _isLoading = false;
+      });
     }
   }
 
-  Future<void> _saveProfile() async {
-    if (_isSaving) return;
-    HapticFeedback.mediumImpact();
-    FocusScope.of(context).unfocus();
+  Future<bool> _saveProfile({bool silent = false}) async {
+    if (_isSaving) return false;
+    if (!silent) {
+      HapticFeedback.mediumImpact();
+      FocusScope.of(context).unfocus();
+    }
 
     setState(() => _isSaving = true);
 
@@ -183,25 +232,44 @@ class _ProfileViewState extends State<ProfileView> {
 
       final age = _ageCtrl.text.trim();
       final weight = _weightCtrl.text.trim().replaceAll(',', '.');
+      final height = _heightCtrl.text.trim().replaceAll(',', '.');
       final apiKey = _apiKeyCtrl.text.trim();
+      final orderedDays = AiCoachService.weekDays
+          .where((d) => _trainingDays.contains(d))
+          .toList();
+
+      final bmi = AiCoachService.calculateBmi(
+        weightKg: double.tryParse(weight),
+        heightCm: double.tryParse(height),
+      );
 
       await prefs.setString('userAge', age);
       await prefs.setString('age', age);
       await prefs.setString('userWeight', weight);
       await prefs.setString('weight', weight);
+      await prefs.setString('userHeight', height);
+      await prefs.setString('userActivityLevel', _activityLevel);
       await prefs.setString('userGoal', _selectedGoal);
+      await prefs.setStringList('userTrainingDays', orderedDays);
       await prefs.setString('apiKey', apiKey);
+      await prefs.setBool('assessment_done_$uid', true);
 
       if (user != null) {
         await FirebaseFirestore.instance.collection('users').doc(uid).set({
           'age': age,
           'weight': weight,
+          'height': height,
+          'bmi':
+              bmi != null ? double.parse(bmi.value.toStringAsFixed(1)) : null,
+          'activityLevel': _activityLevel,
           'goal': _selectedGoal,
+          'trainingDays': orderedDays,
+          'assessmentDone': true,
           'updatedAt': DateTime.now().toIso8601String(),
         }, SetOptions(merge: true));
       }
 
-      if (mounted) {
+      if (!silent && mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: const Text('Alterações salvas.'),
@@ -209,8 +277,9 @@ class _ProfileViewState extends State<ProfileView> {
           ),
         );
       }
+      return true;
     } catch (e) {
-      if (mounted) {
+      if (!silent && mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text('Não foi possível salvar: $e'),
@@ -218,9 +287,183 @@ class _ProfileViewState extends State<ProfileView> {
           ),
         );
       }
+      return false;
     } finally {
       if (mounted) {
         setState(() => _isSaving = false);
+      }
+    }
+  }
+
+  Future<void> _pickEncryptedPhoto(ImageSource source) async {
+    HapticFeedback.selectionClick();
+    final picker = ImagePicker();
+    final XFile? file = await picker.pickImage(
+      source: source,
+      imageQuality: 65,
+      maxWidth: 1024,
+    );
+    if (file == null) return;
+
+    final bytes = await file.readAsBytes();
+    final label = 'Foto ${_encryptedPhotos.length + 1}';
+    await EncryptedPhotoService.addEncryptedPhoto(bytes, label: label);
+    final updated = await EncryptedPhotoService.loadDecryptedPhotos();
+
+    if (mounted) {
+      setState(() {
+        _encryptedPhotos = updated;
+        _usePhotosInAi = true;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: const Text('Foto criptografada (AES-256) salva localmente.'),
+          backgroundColor: context.gym.signalSuccess,
+        ),
+      );
+    }
+  }
+
+  Future<void> _generateWeeklyPlanWithAi() async {
+    if (_isGeneratingWeek) return;
+
+    if (_trainingDays.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: const Text('Marque pelo menos 1 dia de treino na semana.'),
+          backgroundColor: context.gym.signalEnergy,
+        ),
+      );
+      return;
+    }
+
+    HapticFeedback.mediumImpact();
+    FocusScope.of(context).unfocus();
+
+    await _saveProfile(silent: true);
+    if (!mounted) return;
+
+    setState(() => _isGeneratingWeek = true);
+
+    try {
+      final orderedDays = AiCoachService.weekDays
+          .where((d) => _trainingDays.contains(d))
+          .toList();
+
+      final plan = await AiCoachService.generateWeeklyWorkoutPlan(
+        age: _ageCtrl.text.trim(),
+        weightKg: _weightCtrl.text.trim().replaceAll(',', '.'),
+        heightCm: _heightCtrl.text.trim().replaceAll(',', '.'),
+        activityLevel: _activityLevel,
+        goal: _selectedGoal,
+        trainingDays: orderedDays,
+        includeEncryptedPhotos: _usePhotosInAi && _encryptedPhotos.isNotEmpty,
+      );
+
+      if (!mounted) return;
+      final c = context.gym;
+
+      await showDialog(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          backgroundColor: c.surfacePrimary,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(24),
+            side: BorderSide(color: c.borderSubtle),
+          ),
+          title: Row(
+            children: [
+              Icon(LucideIcons.sparkles, color: c.accent, size: 22),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text('Semana gerada com IA', style: GymText.title3(c)),
+              ),
+            ],
+          ),
+          content: ConstrainedBox(
+            constraints: const BoxConstraints(maxHeight: 320, maxWidth: 420),
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    plan.coachSummary,
+                    style: GymText.subhead(c).copyWith(color: c.textPrimary),
+                  ),
+                  const SizedBox(height: 14),
+                  ...orderedDays.map((day) {
+                    final title = plan.dayTitles[day] ?? 'Treino de $day';
+                    final count = plan.workoutsByDay[day]?.length ?? 0;
+                    return Container(
+                      margin: const EdgeInsets.only(bottom: 8),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 12, vertical: 10),
+                      decoration: BoxDecoration(
+                        color: c.bgCanvas,
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: c.borderSubtle),
+                      ),
+                      child: Row(
+                        children: [
+                          Container(
+                            width: 40,
+                            alignment: Alignment.center,
+                            padding: const EdgeInsets.symmetric(vertical: 4),
+                            decoration: BoxDecoration(
+                              color: c.accentSoft,
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: Text(
+                              day,
+                              style: GymText.caption1(c)
+                                  .copyWith(color: c.accent),
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Text(
+                              title,
+                              style:
+                                  GymText.headline(c).copyWith(fontSize: 14),
+                            ),
+                          ),
+                          Text(
+                            '$count ex.',
+                            style: GymTheme.tabular(GymText.caption1(c)),
+                          ),
+                        ],
+                      ),
+                    );
+                  }),
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            SizedBox(
+              width: double.infinity,
+              child: ElevatedButton(
+                onPressed: () => Navigator.pop(dialogContext),
+                style: GymButtons.filled(c),
+                child: const Text('Ver na aba Treinos'),
+              ),
+            ),
+          ],
+        ),
+      );
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(e.toString().replaceAll('Exception: ', '')),
+            backgroundColor: context.gym.signalDestructive,
+          ),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isGeneratingWeek = false);
       }
     }
   }
@@ -347,14 +590,14 @@ class _ProfileViewState extends State<ProfileView> {
                             children: [
                               Text(
                                 feat['title']!,
-                                style: GymText.headline(c)
-                                    .copyWith(fontSize: 15),
+                                style:
+                                    GymText.headline(c).copyWith(fontSize: 15),
                               ),
                               const SizedBox(height: 4),
                               Text(
                                 feat['desc']!,
-                                style: GymText.footnote(c)
-                                    .copyWith(height: 1.4),
+                                style:
+                                    GymText.footnote(c).copyWith(height: 1.4),
                               ),
                             ],
                           ),
@@ -620,6 +863,11 @@ class _ProfileViewState extends State<ProfileView> {
       );
     }
 
+    final bmi = AiCoachService.calculateBmi(
+      weightKg: double.tryParse(_weightCtrl.text.replaceAll(',', '.')),
+      heightCm: double.tryParse(_heightCtrl.text.replaceAll(',', '.')),
+    );
+
     return Scaffold(
       backgroundColor: c.bgCanvas,
       body: SafeArea(
@@ -778,8 +1026,8 @@ class _ProfileViewState extends State<ProfileView> {
 
                       const SizedBox(height: 24),
 
-                      // --- MÉTRICAS FÍSICAS ---
-                      _buildSectionTitle(c, 'Métricas físicas'),
+                      // --- MÉTRICAS FÍSICAS E IMC ---
+                      _buildSectionTitle(c, 'Métricas físicas e IMC'),
                       const SizedBox(height: 10),
                       Container(
                         padding: const EdgeInsets.all(18),
@@ -796,13 +1044,13 @@ class _ProfileViewState extends State<ProfileView> {
                                   child: _buildTextField(
                                     c,
                                     controller: _ageCtrl,
-                                    label: 'Idade (anos)',
+                                    label: 'Idade',
                                     icon: LucideIcons.calendar,
                                     keyboardType: TextInputType.number,
                                     tabular: true,
                                   ),
                                 ),
-                                const SizedBox(width: 12),
+                                const SizedBox(width: 10),
                                 Expanded(
                                   child: _buildTextField(
                                     c,
@@ -813,10 +1061,50 @@ class _ProfileViewState extends State<ProfileView> {
                                         const TextInputType.numberWithOptions(
                                             decimal: true),
                                     tabular: true,
+                                    onChanged: (_) => setState(() {}),
                                   ),
                                 ),
                               ],
                             ),
+                            const SizedBox(height: 12),
+                            _buildTextField(
+                              c,
+                              controller: _heightCtrl,
+                              label: 'Altura (cm) — ex: 175',
+                              icon: Icons.straighten_rounded,
+                              keyboardType: TextInputType.number,
+                              tabular: true,
+                              onChanged: (_) => setState(() {}),
+                            ),
+                            if (bmi != null) ...[
+                              const SizedBox(height: 12),
+                              Container(
+                                width: double.infinity,
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 14, vertical: 12),
+                                decoration: BoxDecoration(
+                                  color: c.accentSoft,
+                                  borderRadius: BorderRadius.circular(14),
+                                ),
+                                child: Row(
+                                  mainAxisAlignment:
+                                      MainAxisAlignment.spaceBetween,
+                                  children: [
+                                    Text('IMC calculado',
+                                        style: GymText.footnote(c)),
+                                    Text(
+                                      '${bmi.value.toStringAsFixed(1)} • ${bmi.category}',
+                                      style: GymTheme.tabular(
+                                        GymText.headline(c).copyWith(
+                                          fontSize: 14,
+                                          color: c.accent,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
                             const SizedBox(height: 14),
                             DropdownButtonFormField<String>(
                               value: _selectedGoal,
@@ -858,6 +1146,273 @@ class _ProfileViewState extends State<ProfileView> {
                                   setState(() => _selectedGoal = val);
                                 }
                               },
+                            ),
+                          ],
+                        ),
+                      ),
+
+                      const SizedBox(height: 24),
+
+                      // --- ROTINA SEMANAL, FOTOS CRIPTOGRAFADAS E IA ---
+                      _buildSectionTitle(c, 'Rotina semanal e avaliação IA'),
+                      const SizedBox(height: 10),
+                      Container(
+                        padding: const EdgeInsets.all(18),
+                        decoration: BoxDecoration(
+                          color: c.surfacePrimary,
+                          borderRadius: BorderRadius.circular(22),
+                          border: Border.all(color: c.borderSubtle),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            DropdownButtonFormField<String>(
+                              value: _activityLevel,
+                              dropdownColor: c.surfacePrimary,
+                              icon: Icon(Icons.keyboard_arrow_down_rounded,
+                                  color: c.textSecondary),
+                              style: GymText.callout(c),
+                              decoration: InputDecoration(
+                                labelText: 'Nível de atividade física',
+                                labelStyle: GymText.footnote(c),
+                                prefixIcon: Icon(LucideIcons.activity,
+                                    color: c.accent, size: 20),
+                                filled: true,
+                                fillColor: c.bgCanvas,
+                                contentPadding: const EdgeInsets.symmetric(
+                                    horizontal: 14, vertical: 14),
+                                border: OutlineInputBorder(
+                                  borderRadius: BorderRadius.circular(14),
+                                  borderSide: BorderSide(color: c.borderSubtle),
+                                ),
+                                enabledBorder: OutlineInputBorder(
+                                  borderRadius: BorderRadius.circular(14),
+                                  borderSide: BorderSide(color: c.borderSubtle),
+                                ),
+                                focusedBorder: OutlineInputBorder(
+                                  borderRadius: BorderRadius.circular(14),
+                                  borderSide:
+                                      BorderSide(color: c.accent, width: 1.5),
+                                ),
+                              ),
+                              items: AiCoachService.activityLevels
+                                  .map((lvl) => DropdownMenuItem(
+                                        value: lvl,
+                                        child: Text(lvl),
+                                      ))
+                                  .toList(),
+                              onChanged: (val) {
+                                if (val != null) {
+                                  setState(() => _activityLevel = val);
+                                }
+                              },
+                            ),
+                            const SizedBox(height: 18),
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                Text(
+                                  'Dias que você vai à academia',
+                                  style: GymText.headline(c)
+                                      .copyWith(fontSize: 15),
+                                ),
+                                Text(
+                                  '${_trainingDays.length}x / sem',
+                                  style: GymTheme.tabular(
+                                    GymText.caption1(c)
+                                        .copyWith(color: c.accent),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 10),
+                            Wrap(
+                              spacing: 8,
+                              runSpacing: 8,
+                              children: AiCoachService.weekDays.map((day) {
+                                final selected = _trainingDays.contains(day);
+                                return FilterChip(
+                                  label: Text(
+                                    day,
+                                    style: TextStyle(
+                                      color:
+                                          selected ? c.onAccent : c.textPrimary,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                  selected: selected,
+                                  showCheckmark: false,
+                                  selectedColor: c.accent,
+                                  backgroundColor: c.bgCanvas,
+                                  side: BorderSide(
+                                    color: selected ? c.accent : c.borderSubtle,
+                                  ),
+                                  shape: const StadiumBorder(),
+                                  onSelected: (val) {
+                                    HapticFeedback.selectionClick();
+                                    setState(() {
+                                      if (val) {
+                                        _trainingDays.add(day);
+                                      } else {
+                                        _trainingDays.remove(day);
+                                      }
+                                    });
+                                  },
+                                );
+                              }).toList(),
+                            ),
+                            const SizedBox(height: 18),
+                            Divider(color: c.borderSubtle, height: 1),
+                            const SizedBox(height: 16),
+
+                            // Fotos físicas criptografadas (opcional)
+                            Row(
+                              children: [
+                                Icon(LucideIcons.shieldCheck,
+                                    color: c.signalSuccess, size: 19),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    'Fotos físicas criptografadas (Opcional)',
+                                    style: GymText.headline(c)
+                                        .copyWith(fontSize: 14),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              'Criptografia AES-256 local no aparelho. Nunca enviadas para a nuvem; usadas apenas se você ativar na geração da semana.',
+                              style: GymText.footnote(c).copyWith(height: 1.35),
+                            ),
+                            const SizedBox(height: 12),
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: TextButton.icon(
+                                    onPressed: () =>
+                                        _pickEncryptedPhoto(ImageSource.camera),
+                                    icon:
+                                        const Icon(LucideIcons.camera, size: 17),
+                                    label: const Text('Câmera'),
+                                    style: GymButtons.gray(c),
+                                  ),
+                                ),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: TextButton.icon(
+                                    onPressed: () => _pickEncryptedPhoto(
+                                        ImageSource.gallery),
+                                    icon:
+                                        const Icon(LucideIcons.image, size: 17),
+                                    label: const Text('Galeria'),
+                                    style: GymButtons.gray(c),
+                                  ),
+                                ),
+                              ],
+                            ),
+
+                            if (_encryptedPhotos.isNotEmpty) ...[
+                              const SizedBox(height: 14),
+                              SizedBox(
+                                height: 96,
+                                child: ListView.separated(
+                                  scrollDirection: Axis.horizontal,
+                                  itemCount: _encryptedPhotos.length,
+                                  separatorBuilder: (_, __) =>
+                                      const SizedBox(width: 10),
+                                  itemBuilder: (_, i) {
+                                    final p = _encryptedPhotos[i];
+                                    return Stack(
+                                      children: [
+                                        ClipRRect(
+                                          borderRadius:
+                                              BorderRadius.circular(14),
+                                          child: Image.memory(
+                                            p.bytes,
+                                            width: 82,
+                                            height: 96,
+                                            fit: BoxFit.cover,
+                                          ),
+                                        ),
+                                        Positioned(
+                                          top: 4,
+                                          right: 4,
+                                          child: GestureDetector(
+                                            onTap: () async {
+                                              await EncryptedPhotoService
+                                                  .removePhotoById(p.id);
+                                              final updated =
+                                                  await EncryptedPhotoService
+                                                      .loadDecryptedPhotos();
+                                              if (mounted) {
+                                                setState(() {
+                                                  _encryptedPhotos = updated;
+                                                  if (updated.isEmpty) {
+                                                    _usePhotosInAi = false;
+                                                  }
+                                                });
+                                              }
+                                            },
+                                            child: Container(
+                                              width: 24,
+                                              height: 24,
+                                              decoration: BoxDecoration(
+                                                color: Colors.black
+                                                    .withOpacity(0.68),
+                                                shape: BoxShape.circle,
+                                              ),
+                                              child: const Icon(
+                                                LucideIcons.x,
+                                                color: Colors.white,
+                                                size: 13,
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    );
+                                  },
+                                ),
+                              ),
+                              const SizedBox(height: 8),
+                              SwitchListTile.adaptive(
+                                contentPadding: EdgeInsets.zero,
+                                title: Text(
+                                  'Usar fotos criptografadas na análise da IA',
+                                  style: GymText.footnote(c)
+                                      .copyWith(color: c.textPrimary),
+                                ),
+                                value: _usePhotosInAi,
+                                onChanged: (val) =>
+                                    setState(() => _usePhotosInAi = val),
+                              ),
+                            ],
+
+                            const SizedBox(height: 14),
+                            SizedBox(
+                              width: double.infinity,
+                              child: ElevatedButton.icon(
+                                onPressed: _isGeneratingWeek
+                                    ? null
+                                    : _generateWeeklyPlanWithAi,
+                                icon: _isGeneratingWeek
+                                    ? SizedBox(
+                                        width: 18,
+                                        height: 18,
+                                        child: CircularProgressIndicator(
+                                          color: c.onAccent,
+                                          strokeWidth: 2,
+                                        ),
+                                      )
+                                    : const Icon(LucideIcons.sparkles, size: 18),
+                                label: Text(
+                                  _isGeneratingWeek
+                                      ? 'Planejando sua semana...'
+                                      : 'Gerar semana completa com IA',
+                                ),
+                                style: GymButtons.filled(c),
+                              ),
                             ),
                           ],
                         ),
@@ -923,7 +1478,7 @@ class _ProfileViewState extends State<ProfileView> {
 
                       const SizedBox(height: 24),
 
-                      // --- SOBRE O APLICATIVO E ATUALIZAÇÕES OTA ---
+                      // --- SOBRE O APLICATIVO E OTA ---
                       _buildSectionTitle(c, 'Sobre o aplicativo'),
                       const SizedBox(height: 10),
                       Container(
@@ -1000,7 +1555,7 @@ class _ProfileViewState extends State<ProfileView> {
                       SizedBox(
                         width: double.infinity,
                         child: ElevatedButton(
-                          onPressed: _isSaving ? null : _saveProfile,
+                          onPressed: _isSaving ? null : () => _saveProfile(),
                           style: GymButtons.filled(c),
                           child: _isSaving
                               ? SizedBox(
@@ -1126,12 +1681,14 @@ class _ProfileViewState extends State<ProfileView> {
     required IconData icon,
     TextInputType? keyboardType,
     bool tabular = false,
+    ValueChanged<String>? onChanged,
   }) {
     final textStyle = GymText.callout(c);
 
     return TextField(
       controller: controller,
       keyboardType: keyboardType,
+      onChanged: onChanged,
       style: tabular ? GymTheme.tabular(textStyle) : textStyle,
       decoration: InputDecoration(
         labelText: label,

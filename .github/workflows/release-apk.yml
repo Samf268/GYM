@@ -41,7 +41,7 @@ jobs:
         run: flutter pub get
 
       - name: Compilar APK Release (arm64)
-        run: flutter build apk --release --no-tree-shake-icons --target-platform android-arm64
+        run: flutter build apk --release --no-tree-shake-icons --android-skip-build-dependency-validation --target-platform android-arm64
 
       - name: Preparar arquivo APK
         run: |

@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'theme/gym_theme.dart';
 import 'services/update_service.dart';
@@ -11,6 +13,7 @@ import 'views/workouts_view.dart';
 import 'views/progress_view.dart';
 import 'views/profile_view.dart';
 import 'views/onboarding_view.dart';
+import 'views/initial_assessment_view.dart';
 import 'firebase_options.dart';
 
 void main() async {
@@ -52,7 +55,8 @@ class GymTrackerApp extends StatelessWidget {
               }
 
               if (snapshot.hasData) {
-                return const MainNavigator();
+                final uid = snapshot.data!.uid;
+                return _PostLoginGate(key: ValueKey(uid), uid: uid);
               }
 
               return OnboardingView(onFinish: () {});
@@ -61,6 +65,72 @@ class GymTrackerApp extends StatelessWidget {
         );
       },
     );
+  }
+}
+
+class _PostLoginGate extends StatefulWidget {
+  final String uid;
+  const _PostLoginGate({super.key, required this.uid});
+
+  @override
+  State<_PostLoginGate> createState() => _PostLoginGateState();
+}
+
+class _PostLoginGateState extends State<_PostLoginGate> {
+  bool? _assessmentDone;
+
+  @override
+  void initState() {
+    super.initState();
+    _checkAssessmentStatus();
+  }
+
+  Future<void> _checkAssessmentStatus() async {
+    final prefs = await SharedPreferences.getInstance();
+    bool done = prefs.getBool('assessment_done_${widget.uid}') ?? false;
+
+    if (!done) {
+      try {
+        final doc = await FirebaseFirestore.instance
+            .collection('users')
+            .doc(widget.uid)
+            .get();
+        if (doc.exists && doc.data()?['assessmentDone'] == true) {
+          done = true;
+          await prefs.setBool('assessment_done_${widget.uid}', true);
+        }
+      } catch (e) {
+        debugPrint('Erro ao verificar avaliação inicial: $e');
+      }
+    }
+
+    if (mounted) {
+      setState(() => _assessmentDone = done);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.gym;
+
+    if (_assessmentDone == null) {
+      return Scaffold(
+        backgroundColor: c.bgCanvas,
+        body: Center(child: CircularProgressIndicator(color: c.accent)),
+      );
+    }
+
+    if (_assessmentDone == false) {
+      return InitialAssessmentView(
+        onCompleted: () {
+          if (mounted) {
+            setState(() => _assessmentDone = true);
+          }
+        },
+      );
+    }
+
+    return const MainNavigator();
   }
 }
 
@@ -150,7 +220,7 @@ class _MainNavigatorState extends State<MainNavigator> {
             ),
           );
 
-          // --- TABLET / DEX: BARRA LATERAL FLUTUANTE EM LIQUID GLASS ---
+          // Tablet / DeX: barra lateral flutuante Liquid Glass
           if (useRail) {
             return Scaffold(
               backgroundColor: c.bgCanvas,
@@ -204,14 +274,13 @@ class _MainNavigatorState extends State<MainNavigator> {
             );
           }
 
-          // --- CELULAR: CÁPSULA FLUTUANTE LIQUID GLASS REAL (CONTEÚDO PASSA POR TRÁS) ---
+          // Celular: cápsula flutuante Liquid Glass real (conteúdo rola por trás)
           final media = MediaQuery.of(context);
 
           return Scaffold(
             backgroundColor: c.bgCanvas,
-            extendBody: true, // Elimina o bloco preto atrás/nas laterais da barra
+            extendBody: true,
             body: MediaQuery(
-              // Mantém o conteúdo rolando por baixo da barra, mas dá respiro extra no fim da rolagem
               data: media.copyWith(
                 padding: media.padding.copyWith(
                   bottom: media.padding.bottom + 88,
