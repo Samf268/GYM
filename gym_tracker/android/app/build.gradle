@@ -10,8 +10,8 @@ plugins {
 
 android {
     namespace = "com.example.gym_tracker"
-    compileSdk = 35
-    ndkVersion = "26.1.10909125" // <-- ATUALIZADO AQUI (Exigência do Firebase)
+    compileSdk = 36
+    ndkVersion = "28.2.13676358"
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_1_8
