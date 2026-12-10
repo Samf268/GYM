@@ -8,6 +8,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import '../services/ai_coach_service.dart';
 import '../services/encrypted_photo_service.dart';
 import '../services/update_service.dart';
+import '../services/health_service.dart';
 import '../services/gemini_client.dart';
 import '../services/google_auth_service.dart';
 import '../services/workout_history_service.dart';
@@ -86,8 +87,27 @@ class _ProfileViewState extends State<ProfileView> {
 
   static const List<ChangelogEntry> _changelog = [
     {
-      'version': 'v1.3.0',
+      'version': 'v1.4.3',
       'tag': 'Atual',
+      'items': [
+        'Versão dinâmica via PackageInfo e suíte de testes unitários no CI.',
+        'Catálogo de exercícios unificado em fonte única para evitar divergências.',
+        'Preferências do Health Connect no Perfil (envio opcional, calorias estimadas e fonte de passos) e restauração de backup do plano semanal.',
+      ],
+    },
+    {
+      'version': 'v1.4.0 – v1.4.2',
+      'tag': 'Offline-first, Google & Segurança',
+      'items': [
+        'Login com o Google (Android e Web) e APK release com assinatura fixa + checksum SHA-256.',
+        'Histórico offline-first com merge bidirecional por UUID sem perder treinos sem internet.',
+        'GeminiClient centralizado com chave protegida no secure storage e modelos atuais.',
+        'Fotos corporais com AES-256-GCM em arquivos privados e permissões do Health Connect alinhadas.',
+      ],
+    },
+    {
+      'version': 'v1.3.0',
+      'tag': 'Coach IA & Visão',
       'items': [
         'Avaliação inicial para novos usuários com cálculo de IMC, nível de atividade e dias da semana.',
         'Planejador semanal completo por IA respeitando exatamente os dias marcados.',
@@ -116,9 +136,15 @@ class _ProfileViewState extends State<ProfileView> {
     },
   ];
 
+  bool _healthSyncWorkouts = true;
+  bool _healthWriteCalories = false;
+  String _healthStepsSource = 'auto';
+  bool _hasPlanBackup = false;
+
   @override
   void initState() {
     super.initState();
+    _loadHealthAndBackupPrefs();
     _loadProfile();
   }
 
@@ -408,6 +434,9 @@ class _ProfileViewState extends State<ProfileView> {
       );
 
       if (!mounted) return;
+      if (plan.hadPreviousBackup) {
+        setState(() => _hasPlanBackup = true);
+      }
       final c = context.gym;
 
       await showDialog(
@@ -888,6 +917,192 @@ class _ProfileViewState extends State<ProfileView> {
     if (confirmed == true) {
       await GoogleAuthService.signOut();
     }
+  }
+
+
+  Future<void> _loadHealthAndBackupPrefs() async {
+    final syncEnabled = await HealthService.isWorkoutSyncEnabled();
+    final caloriesEnabled = await HealthService.isEstimatedCaloriesEnabled();
+    final stepsSource = await HealthService.getPreferredStepsSource();
+    final hasBackup = await AiCoachService.hasBackupPlan();
+    if (!mounted) return;
+    setState(() {
+      _healthSyncWorkouts = syncEnabled;
+      _healthWriteCalories = caloriesEnabled;
+      _healthStepsSource = stepsSource;
+      _hasPlanBackup = hasBackup;
+    });
+  }
+
+  Future<void> _restorePreviousPlan() async {
+    final c = context.gym;
+    final bool? confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        backgroundColor: c.surfacePrimary,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(24),
+          side: BorderSide(color: c.borderSubtle),
+        ),
+        title: Text('Restaurar semana anterior?', style: GymText.headline(c)),
+        content: Text(
+          'Sua grade atual será substituída pelo plano salvo automaticamente antes da última geração por IA.',
+          style: GymText.subhead(c).copyWith(color: c.textPrimary),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: Text('Cancelar', style: TextStyle(color: c.textSecondary)),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            style: GymButtons.filled(c),
+            child: const Text('Restaurar'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+
+    final restored = await AiCoachService.restorePreviousWeeklyPlan();
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          restored
+              ? 'Plano semanal anterior restaurado com sucesso.'
+              : 'Nenhum backup disponível para restaurar.',
+        ),
+        backgroundColor: restored ? c.signalSuccess : c.signalEnergy,
+      ),
+    );
+  }
+
+  Widget _buildHealthConnectCard(GymColors c) {
+    return GymSurfaceCard(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SwitchListTile.adaptive(
+            contentPadding: EdgeInsets.zero,
+            activeColor: c.accent,
+            title: Text(
+              'Enviar treinos ao Health Connect',
+              style: GymText.callout(c).copyWith(fontWeight: FontWeight.w600),
+            ),
+            subtitle: Text(
+              'Grava a sessão de musculação ao concluir um treino.',
+              style: GymText.caption1(c),
+            ),
+            value: _healthSyncWorkouts,
+            onChanged: (val) async {
+              HapticFeedback.selectionClick();
+              await HealthService.setWorkoutSyncEnabled(val);
+              if (mounted) setState(() => _healthSyncWorkouts = val);
+            },
+          ),
+          Divider(color: c.borderSubtle, height: 16),
+          SwitchListTile.adaptive(
+            contentPadding: EdgeInsets.zero,
+            activeColor: c.accent,
+            title: Text(
+              'Incluir calorias estimadas por IA',
+              style: GymText.callout(c).copyWith(fontWeight: FontWeight.w600),
+            ),
+            subtitle: Text(
+              'Opcional: mantém desativado para não misturar estimativas com medições reais.',
+              style: GymText.caption1(c),
+            ),
+            value: _healthWriteCalories,
+            onChanged: _healthSyncWorkouts
+                ? (val) async {
+                    HapticFeedback.selectionClick();
+                    await HealthService.setEstimatedCaloriesEnabled(val);
+                    if (mounted) setState(() => _healthWriteCalories = val);
+                  }
+                : null,
+          ),
+          Divider(color: c.borderSubtle, height: 16),
+          const SizedBox(height: 4),
+          Text(
+            'Fonte preferida de passos',
+            style: GymText.caption1(c).copyWith(fontWeight: FontWeight.w600),
+          ),
+          const SizedBox(height: 8),
+          DropdownButtonFormField<String>(
+            value: _healthStepsSource,
+            dropdownColor: c.surfaceElevated,
+            style: GymText.callout(c),
+            decoration: InputDecoration(
+              filled: true,
+              fillColor: c.bgCanvas,
+              contentPadding:
+                  const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(14),
+                borderSide: BorderSide(color: c.borderSubtle),
+              ),
+              enabledBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(14),
+                borderSide: BorderSide(color: c.borderSubtle),
+              ),
+              focusedBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(14),
+                borderSide: BorderSide(color: c.accent, width: 1.5),
+              ),
+            ),
+            items: HealthService.stepsSourceLabels.entries
+                .map(
+                  (e) => DropdownMenuItem<String>(
+                    value: e.key,
+                    child: Text(e.value),
+                  ),
+                )
+                .toList(),
+            onChanged: (val) async {
+              if (val == null) return;
+              HapticFeedback.selectionClick();
+              await HealthService.setPreferredStepsSource(val);
+              if (mounted) setState(() => _healthStepsSource = val);
+            },
+          ),
+          const SizedBox(height: 12),
+          SizedBox(
+            width: double.infinity,
+            child: OutlinedButton.icon(
+              onPressed: () async {
+                HapticFeedback.selectionClick();
+                final ok = await HealthService.requestPermissions();
+                if (!mounted) return;
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(
+                    content: Text(
+                      ok
+                          ? 'Permissões do Health Connect verificadas.'
+                          : 'Health Connect não autorizado neste dispositivo.',
+                    ),
+                    backgroundColor: ok ? c.signalSuccess : c.signalEnergy,
+                  ),
+                );
+              },
+              icon: Icon(LucideIcons.heartPulse, size: 18, color: c.accent),
+              label: Text(
+                'Verificar permissões do Health Connect',
+                style: TextStyle(color: c.accent, fontWeight: FontWeight.w600),
+              ),
+              style: OutlinedButton.styleFrom(
+                side: BorderSide(color: c.borderSubtle),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                padding: const EdgeInsets.symmetric(vertical: 12),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
   }
 
   @override
@@ -1432,6 +1647,26 @@ class _ProfileViewState extends State<ProfileView> {
                                 style: GymButtons.filled(c),
                               ),
                             ),
+                            if (_hasPlanBackup) ...[
+                              const SizedBox(height: 10),
+                              SizedBox(
+                                width: double.infinity,
+                                child: TextButton.icon(
+                                  onPressed: _isGeneratingWeek
+                                      ? null
+                                      : _restorePreviousPlan,
+                                  icon: Icon(LucideIcons.rotateCcw,
+                                      size: 16, color: c.textSecondary),
+                                  label: Text(
+                                    'Restaurar semana anterior (backup)',
+                                    style: TextStyle(
+                                      color: c.textSecondary,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ],
                           ],
                         ),
                       ),
@@ -1488,6 +1723,13 @@ class _ProfileViewState extends State<ProfileView> {
                           ),
                         ),
                       ),
+
+                      const SizedBox(height: 24),
+
+                      // --- HEALTH CONNECT ---
+                      _buildSectionTitle(c, 'Health Connect'),
+                      const SizedBox(height: 10),
+                      _buildHealthConnectCard(c),
 
                       const SizedBox(height: 24),
 

@@ -13,7 +13,7 @@ class GoogleAuthService {
   );
 
   /// Faz login com Google no Web (popup Firebase) ou no Android (google_sign_in 6.x).
-  /// Retorna null se o utilizador cancelar a seleção de conta.
+  /// Retorna null se o usuário cancelar a seleção de conta.
   static Future<UserCredential?> signInWithGoogle() async {
     UserCredential userCredential;
 

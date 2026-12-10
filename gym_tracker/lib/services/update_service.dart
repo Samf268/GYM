@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:lucide_icons_flutter/lucide_icons.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../theme/gym_theme.dart';
 
@@ -26,29 +27,58 @@ class AppUpdateInfo {
     this.errorMessage,
   });
 
-  factory AppUpdateInfo.error(String message) => AppUpdateInfo(
-        hasUpdate: false,
-        currentVersion: AppUpdateService.currentVersion,
-        latestVersion: AppUpdateService.currentVersion,
-        releaseNotes: '',
-        downloadUrl: '',
-        releaseUrl: '',
-        errorMessage: message,
-      );
+  factory AppUpdateInfo.error(
+    String message, {
+    String? currentVersion,
+  }) {
+    final version = currentVersion ?? AppUpdateService.currentVersion;
+    return AppUpdateInfo(
+      hasUpdate: false,
+      currentVersion: version,
+      latestVersion: version,
+      releaseNotes: '',
+      downloadUrl: '',
+      releaseUrl: '',
+      errorMessage: message,
+    );
+  }
 }
 
 class AppUpdateService {
-  static const String currentVersion = '1.4.2';
+  static const String _fallbackVersion = '1.4.2';
+  static String _cachedVersion = _fallbackVersion;
+  static bool _loadedFromPlatform = false;
+
   static const String githubOwner = 'Samf268';
   static const String githubRepo = 'GYM';
 
-  static Map<String, String> get _apiHeaders => {
+  /// Versão em cache (atualizada automaticamente por `getCurrentVersion()`)
+  static String get currentVersion => _cachedVersion;
+
+  /// Lê a versão oficial definida no pubspec.yaml via PackageInfo
+  static Future<String> getCurrentVersion() async {
+    if (_loadedFromPlatform) return _cachedVersion;
+    try {
+      final info = await PackageInfo.fromPlatform();
+      final v = info.version.trim();
+      if (v.isNotEmpty) {
+        _cachedVersion = v;
+        _loadedFromPlatform = true;
+      }
+    } catch (e) {
+      debugPrint('Aviso ao ler PackageInfo: $e');
+    }
+    return _cachedVersion;
+  }
+
+  static Map<String, String> _apiHeaders(String version) => {
         'Accept': 'application/vnd.github+json',
-        'User-Agent': 'GymTracker-App/$currentVersion',
+        'User-Agent': 'GymTracker-App/$version',
         'X-GitHub-Api-Version': '2022-11-28',
       };
 
   static Future<AppUpdateInfo?> checkForUpdate() async {
+    final String installedVersion = await getCurrentVersion();
     final latestUri = Uri.https(
       'api.github.com',
       '/repos/$githubOwner/$githubRepo/releases/latest',
@@ -56,45 +86,49 @@ class AppUpdateService {
 
     try {
       final response = await http
-          .get(latestUri, headers: _apiHeaders)
+          .get(latestUri, headers: _apiHeaders(installedVersion))
           .timeout(const Duration(seconds: 10));
 
       if (response.statusCode == 200) {
         final data = UpdateMap.from(jsonDecode(response.body) as Map);
-        return _parseReleaseJson(data);
+        return _parseReleaseJson(data, installedVersion);
       }
 
-      // 403 (rate limit no 5G) ou 404 (privado ou sem release "latest"): tenta via redirect HTML
-      final fallback = await _checkViaWebRedirect();
+      final fallback = await _checkViaWebRedirect(installedVersion);
       if (fallback != null) return fallback;
 
       if (response.statusCode == 403) {
         return AppUpdateInfo.error(
           'Limite temporário da API do GitHub atingido (HTTP 403). Tente novamente em alguns minutos.',
+          currentVersion: installedVersion,
         );
       }
       if (response.statusCode == 404) {
         return AppUpdateInfo.error(
           'Release não encontrado (HTTP 404). Verifique se o repositório $githubOwner/$githubRepo é público.',
+          currentVersion: installedVersion,
         );
       }
       return AppUpdateInfo.error(
         'GitHub retornou erro HTTP ${response.statusCode}.',
+        currentVersion: installedVersion,
       );
     } catch (e) {
       debugPrint('Erro ao verificar atualização OTA via API: $e');
-      // Mesmo se a API falhar, tenta o redirect direto do github.com
-      final fallback = await _checkViaWebRedirect();
+      final fallback = await _checkViaWebRedirect(installedVersion);
       if (fallback != null) return fallback;
 
       return AppUpdateInfo.error(
         'Não foi possível conectar ao GitHub. Verifique sua conexão com a internet.',
+        currentVersion: installedVersion,
       );
     }
   }
 
   /// Fallback sem rate limit da API: lê o redirect 302 de github.com/<owner>/<repo>/releases/latest
-  static Future<AppUpdateInfo?> _checkViaWebRedirect() async {
+  static Future<AppUpdateInfo?> _checkViaWebRedirect(
+    String installedVersion,
+  ) async {
     final client = http.Client();
     try {
       final req = http.Request(
@@ -102,16 +136,16 @@ class AppUpdateService {
         Uri.https('github.com', '/$githubOwner/$githubRepo/releases/latest'),
       )
         ..followRedirects = false
-        ..headers['User-Agent'] = 'GymTracker-App/$currentVersion';
+        ..headers['User-Agent'] = 'GymTracker-App/$installedVersion';
 
       final streamed =
           await client.send(req).timeout(const Duration(seconds: 10));
       final String location = streamed.headers['location'] ?? '';
 
-      // Repositório privado redireciona para /login ou retorna 404
       if (location.contains('/login') || streamed.statusCode == 404) {
         return AppUpdateInfo.error(
           'O repositório $githubOwner/$githubRepo está privado no GitHub. Torne-o público para baixar atualizações OTA.',
+          currentVersion: installedVersion,
         );
       }
 
@@ -126,8 +160,8 @@ class AppUpdateService {
         ).toString();
 
         return AppUpdateInfo(
-          hasUpdate: _isNewerVersion(latest, currentVersion),
-          currentVersion: currentVersion,
+          hasUpdate: isNewerVersion(latest, installedVersion),
+          currentVersion: installedVersion,
           latestVersion: latest,
           releaseNotes:
               'Nova versão $rawTag publicada nos Releases do GitHub.',
@@ -136,12 +170,11 @@ class AppUpdateService {
         );
       }
 
-      // Redirecionou para /releases sem tag: repositório público, mas sem release publicado ainda
       if (location.endsWith('/releases')) {
-        return const AppUpdateInfo(
+        return AppUpdateInfo(
           hasUpdate: false,
-          currentVersion: currentVersion,
-          latestVersion: currentVersion,
+          currentVersion: installedVersion,
+          latestVersion: installedVersion,
           releaseNotes: '',
           downloadUrl: '',
           releaseUrl: '',
@@ -156,7 +189,10 @@ class AppUpdateService {
     }
   }
 
-  static AppUpdateInfo? _parseReleaseJson(UpdateMap data) {
+  static AppUpdateInfo? _parseReleaseJson(
+    UpdateMap data,
+    String installedVersion,
+  ) {
     final String rawTag = (data['tag_name'] ?? '').toString().trim();
     final String latest = rawTag.replaceFirst(RegExp(r'^[vV]'), '');
     if (latest.isEmpty) return null;
@@ -178,8 +214,8 @@ class AppUpdateService {
     final String notes = (data['body'] ?? '').toString().trim();
 
     return AppUpdateInfo(
-      hasUpdate: _isNewerVersion(latest, currentVersion),
-      currentVersion: currentVersion,
+      hasUpdate: isNewerVersion(latest, installedVersion),
+      currentVersion: installedVersion,
       latestVersion: latest,
       releaseNotes: notes.isNotEmpty
           ? notes
@@ -189,7 +225,8 @@ class AppUpdateService {
     );
   }
 
-  static bool _isNewerVersion(String latest, String current) {
+  @visibleForTesting
+  static bool isNewerVersion(String latest, String current) {
     final List<int> lParts = latest
         .split('.')
         .map((p) => int.tryParse(p.replaceAll(RegExp(r'[^0-9]'), '')) ?? 0)

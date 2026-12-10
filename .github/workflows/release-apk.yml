@@ -40,6 +40,12 @@ jobs:
       - name: Instalar dependências
         run: flutter pub get
 
+      - name: Análise estática (flutter analyze)
+        run: flutter analyze
+
+      - name: Executar testes unitários
+        run: flutter test
+
       - name: Configurar assinatura de Release
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}

@@ -15,6 +15,7 @@ import '../services/health_service.dart';
 import '../services/workout_history_service.dart';
 import '../models/workout.dart';
 import '../theme/gym_theme.dart';
+import '../data/exercise_catalog.dart';
 import '../widgets/animated_gym_icon.dart';
 import '../widgets/exercise_media_preview.dart';
 
@@ -84,90 +85,6 @@ class _ActiveWorkoutViewState extends State<ActiveWorkoutView> {
   late DateTime _workoutStartTime;
   late String _sessionTitle;
 
-  static const Map<String, List<String>> _exercisesByBodyPart = {
-    'Peito': [
-      'Supino Reto com Barra',
-      'Supino Reto com Halteres',
-      'Supino Reto na Máquina',
-      'Supino Inclinado com Halteres',
-      'Supino Inclinado na Máquina',
-      'Supino Inclinado com Barra',
-      'Supino Declinado com Barra',
-      'Voador (Peck Deck)',
-      'Crucifixo Reto com Halteres',
-      'Crossover Polia Alta',
-      'Crossover Polia Baixa',
-      'Flexão de Braços',
-      'Paralelas (Foco Peito)',
-    ],
-    'Costas': [
-      'Puxada Frontal Aberta',
-      'Puxada Fechada no Triângulo',
-      'Puxada Supinada',
-      'Remada Baixa Sentado (Triângulo)',
-      'Remada Máquina Articulada',
-      'Remada Unilateral com Halter (Serrote)',
-      'Remada Curvada com Barra',
-      'Remada Cavalinho (Barra T)',
-      'Pulldown na Polia com Corda',
-      'Barra Fixa',
-    ],
-    'Pernas': [
-      'Agachamento Livre com Barra',
-      'Leg Press 45',
-      'Agachamento no Hack',
-      'Agachamento no Smith',
-      'Cadeira Extensora',
-      'Mesa Flexora',
-      'Cadeira Flexora Sentado',
-      'Stiff com Barra',
-      'Agachamento Búlgaro',
-      'Passada com Halteres',
-      'Elevação Pélvica com Barra',
-      'Cadeira Abdutora',
-      'Cadeira Adutora',
-      'Panturrilha em Pé',
-      'Panturrilha Sentado',
-    ],
-    'Ombros': [
-      'Desenvolvimento com Halteres',
-      'Desenvolvimento na Máquina',
-      'Desenvolvimento Militar com Barra',
-      'Elevação Lateral com Halteres',
-      'Elevação Lateral na Polia',
-      'Elevação Frontal com Halteres',
-      'Crucifixo Inverso na Máquina',
-      'Face Pull na Polia',
-      'Remada Alta na Polia',
-      'Encolhimento com Halteres',
-    ],
-    'Bíceps': [
-      'Rosca Direta com Barra',
-      'Rosca Direta com Barra W',
-      'Rosca Alternada com Halteres',
-      'Rosca Martelo com Halteres',
-      'Rosca Scott na Máquina',
-      'Rosca Scott com Barra W',
-      'Rosca Direta na Polia Baixa',
-      'Rosca Inclinada 45° com Halteres',
-      'Rosca Concentrada',
-    ],
-    'Tríceps': [
-      'Tríceps Corda na Polia',
-      'Tríceps Barra Reta na Polia',
-      'Tríceps Testa com Barra W',
-      'Tríceps Francês com Halter',
-      'Tríceps Coice com Halter',
-      'Mergulho no Banco',
-      'Paralelas (Foco Tríceps)',
-    ],
-    'Abdômen': [
-      'Abdominal Supra no Solo',
-      'Abdominal na Polia (Cabo)',
-      'Elevação de Pernas na Barra',
-      'Prancha Abdominal',
-    ],
-  };
 
   Timer? _workoutTimer;
   final ValueNotifier<int> _elapsedSeconds = ValueNotifier<int>(0);
@@ -722,7 +639,7 @@ class _ActiveWorkoutViewState extends State<ActiveWorkoutView> {
   List<String> _getInstantFallbackAlternatives(String currentName) {
     final bodyPart = _detectBodyPart(currentName);
     final list =
-        _exercisesByBodyPart[bodyPart] ?? _exercisesByBodyPart['Peito']!;
+        ExerciseCatalog.byBodyPart[bodyPart] ?? ExerciseCatalog.byBodyPart['Peito']!;
     return list
         .where((e) => e.toLowerCase() != currentName.trim().toLowerCase())
         .take(4)
@@ -766,9 +683,9 @@ class _ActiveWorkoutViewState extends State<ActiveWorkoutView> {
     required ValueChanged<String> onSelectExercise,
     required String actionLabel,
   }) {
-    final bodyParts = _exercisesByBodyPart.keys.toList();
+    final bodyParts = ExerciseCatalog.byBodyPart.keys.toList();
     final exercises = selectedBodyPart != null
-        ? (_exercisesByBodyPart[selectedBodyPart] ?? [])
+        ? (ExerciseCatalog.byBodyPart[selectedBodyPart] ?? [])
         : <String>[];
 
     return Column(

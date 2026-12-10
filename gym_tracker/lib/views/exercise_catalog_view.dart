@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../theme/gym_theme.dart';
+import '../data/exercise_catalog.dart';
 import '../widgets/exercise_media_preview.dart';
 
 typedef CatalogExerciseMap = Map<String, dynamic>;
@@ -19,90 +20,6 @@ class ExerciseCatalogView extends StatefulWidget {
 }
 
 class _ExerciseCatalogViewState extends State<ExerciseCatalogView> {
-  static const Map<String, List<String>> _exercisesByBodyPart = {
-    'Peito': [
-      'Supino Reto com Barra',
-      'Supino Reto com Halteres',
-      'Supino Reto na Máquina',
-      'Supino Inclinado com Halteres',
-      'Supino Inclinado na Máquina',
-      'Supino Inclinado com Barra',
-      'Supino Declinado com Barra',
-      'Voador (Peck Deck)',
-      'Crucifixo Reto com Halteres',
-      'Crossover Polia Alta',
-      'Crossover Polia Baixa',
-      'Flexão de Braços',
-      'Paralelas (Foco Peito)',
-    ],
-    'Costas': [
-      'Puxada Frontal Aberta',
-      'Puxada Fechada no Triângulo',
-      'Puxada Supinada',
-      'Remada Baixa Sentado (Triângulo)',
-      'Remada Máquina Articulada',
-      'Remada Unilateral com Halter (Serrote)',
-      'Remada Curvada com Barra',
-      'Remada Cavalinho (Barra T)',
-      'Pulldown na Polia com Corda',
-      'Barra Fixa',
-    ],
-    'Pernas': [
-      'Agachamento Livre com Barra',
-      'Leg Press 45',
-      'Agachamento no Hack',
-      'Agachamento no Smith',
-      'Cadeira Extensora',
-      'Mesa Flexora',
-      'Cadeira Flexora Sentado',
-      'Stiff com Barra',
-      'Agachamento Búlgaro',
-      'Passada com Halteres',
-      'Elevação Pélvica com Barra',
-      'Cadeira Abdutora',
-      'Cadeira Adutora',
-      'Panturrilha em Pé',
-      'Panturrilha Sentado',
-    ],
-    'Ombros': [
-      'Desenvolvimento com Halteres',
-      'Desenvolvimento na Máquina',
-      'Desenvolvimento Militar com Barra',
-      'Elevação Lateral com Halteres',
-      'Elevação Lateral na Polia',
-      'Elevação Frontal com Halteres',
-      'Crucifixo Inverso na Máquina',
-      'Face Pull na Polia',
-      'Remada Alta na Polia',
-      'Encolhimento com Halteres',
-    ],
-    'Bíceps': [
-      'Rosca Direta com Barra',
-      'Rosca Direta com Barra W',
-      'Rosca Alternada com Halteres',
-      'Rosca Martelo com Halteres',
-      'Rosca Scott na Máquina',
-      'Rosca Scott com Barra W',
-      'Rosca Direta na Polia Baixa',
-      'Rosca Inclinada 45° com Halteres',
-      'Rosca Concentrada',
-    ],
-    'Tríceps': [
-      'Tríceps Corda na Polia',
-      'Tríceps Barra Reta na Polia',
-      'Tríceps Testa com Barra W',
-      'Tríceps Francês com Halter',
-      'Tríceps Coice com Halter',
-      'Mergulho no Banco',
-      'Paralelas (Foco Tríceps)',
-    ],
-    'Abdômen': [
-      'Abdominal Supra no Solo',
-      'Abdominal na Polia (Cabo)',
-      'Elevação de Pernas na Barra',
-      'Prancha Abdominal',
-    ],
-  };
 
   String _selectedBodyPart = 'Peito';
   String _searchQuery = '';
@@ -215,12 +132,12 @@ class _ExerciseCatalogViewState extends State<ExerciseCatalogView> {
   List<MapEntry<String, String>> _getFilteredExercises() {
     final query = _searchQuery.trim().toLowerCase();
     if (query.isEmpty) {
-      final list = _exercisesByBodyPart[_selectedBodyPart] ?? [];
+      final list = ExerciseCatalog.byBodyPart[_selectedBodyPart] ?? [];
       return list.map((ex) => MapEntry(_selectedBodyPart, ex)).toList();
     }
 
     final List<MapEntry<String, String>> matches = [];
-    for (final entry in _exercisesByBodyPart.entries) {
+    for (final entry in ExerciseCatalog.byBodyPart.entries) {
       for (final ex in entry.value) {
         if (ex.toLowerCase().contains(query) ||
             entry.key.toLowerCase().contains(query)) {
@@ -234,7 +151,7 @@ class _ExerciseCatalogViewState extends State<ExerciseCatalogView> {
   @override
   Widget build(BuildContext context) {
     final c = context.gym;
-    final bodyParts = _exercisesByBodyPart.keys.toList();
+    final bodyParts = ExerciseCatalog.byBodyPart.keys.toList();
     final filteredExercises = _getFilteredExercises();
 
     return Scaffold(
