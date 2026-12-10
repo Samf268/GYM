@@ -38,7 +38,7 @@ class AppUpdateInfo {
 }
 
 class AppUpdateService {
-  static const String currentVersion = '1.4.1';
+  static const String currentVersion = '1.4.2';
   static const String githubOwner = 'Samf268';
   static const String githubRepo = 'GYM';
 

@@ -1,12 +1,25 @@
 import 'package:flutter/foundation.dart';
 import 'package:health/health.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 class HealthService {
   static final Health _health = Health();
 
+  static const String _prefSyncWorkouts = 'health_sync_workouts_enabled';
+  static const String _prefWriteEstimatedCalories =
+      'health_write_estimated_calories';
+  static const String _prefStepsSource = 'health_preferred_steps_source';
+
+  static const Map<String, String> stepsSourceLabels = {
+    'auto': 'Automático (maior fonte única)',
+    'fitbit': 'Fitbit',
+    'google_fit': 'Google Fit',
+    'samsung': 'Samsung Health',
+  };
+
+  /// Tipos exatamente alinhados às permissões declaradas no AndroidManifest.xml
   static final List<HealthDataType> _types = [
     HealthDataType.WORKOUT,
-    HealthDataType.TOTAL_CALORIES_BURNED,
     HealthDataType.ACTIVE_ENERGY_BURNED,
     HealthDataType.STEPS,
   ];
@@ -14,9 +27,40 @@ class HealthService {
   static final List<HealthDataAccess> _permissions = [
     HealthDataAccess.READ_WRITE,
     HealthDataAccess.READ_WRITE,
-    HealthDataAccess.READ_WRITE,
     HealthDataAccess.READ,
   ];
+
+  static Future<bool> isWorkoutSyncEnabled() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getBool(_prefSyncWorkouts) ?? true;
+  }
+
+  static Future<void> setWorkoutSyncEnabled(bool enabled) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_prefSyncWorkouts, enabled);
+  }
+
+  /// Por padrão, desativado para não misturar calorias estimadas por IA com medições reais
+  static Future<bool> isEstimatedCaloriesEnabled() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getBool(_prefWriteEstimatedCalories) ?? false;
+  }
+
+  static Future<void> setEstimatedCaloriesEnabled(bool enabled) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_prefWriteEstimatedCalories, enabled);
+  }
+
+  static Future<String> getPreferredStepsSource() async {
+    final prefs = await SharedPreferences.getInstance();
+    final saved = prefs.getString(_prefStepsSource) ?? 'auto';
+    return stepsSourceLabels.containsKey(saved) ? saved : 'auto';
+  }
+
+  static Future<void> setPreferredStepsSource(String sourceKey) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_prefStepsSource, sourceKey);
+  }
 
   /// Configura e solicita permissão ao Google Health Connect
   static Future<bool> requestPermissions() async {
@@ -24,11 +68,14 @@ class HealthService {
 
     try {
       await _health.configure();
-      
-      bool? hasPermissions = await _health.hasPermissions(_types, permissions: _permissions);
-      if (hasPermissions != true) {
-        bool authorized = await _health.requestAuthorization(_types, permissions: _permissions);
-        return authorized;
+
+      final bool? hasPerms =
+          await _health.hasPermissions(_types, permissions: _permissions);
+      if (hasPerms != true) {
+        return await _health.requestAuthorization(
+          _types,
+          permissions: _permissions,
+        );
       }
       return true;
     } catch (e) {
@@ -37,7 +84,7 @@ class HealthService {
     }
   }
 
-  /// Grava a sessão de musculação com as calorias calculadas pela IA no Google Health Connect
+  /// Grava a sessão de musculação no Health Connect (sem duplicar calorias nem inventar valor fixo)
   static Future<bool> saveWorkout({
     required String title,
     required DateTime startTime,
@@ -45,46 +92,41 @@ class HealthService {
     required int caloriesBurned,
   }) async {
     if (kIsWeb) return false;
+    if (!await isWorkoutSyncEnabled()) return false;
 
     try {
       await _health.configure();
 
-      bool? hasPerms = await _health.hasPermissions(_types, permissions: _permissions);
+      final bool? hasPerms =
+          await _health.hasPermissions(_types, permissions: _permissions);
       if (hasPerms != true) {
-        await _health.requestAuthorization(_types, permissions: _permissions);
+        return false;
       }
 
       if (endTime.difference(startTime).inSeconds < 60) {
         startTime = endTime.subtract(const Duration(minutes: 1));
       }
 
-      final int estimatedCalories = caloriesBurned > 0 ? caloriesBurned : 50;
+      final bool includeCalories =
+          await isEstimatedCaloriesEnabled() && caloriesBurned > 0;
 
-      // 1. Grava explicitamente as calorias ativas no intervalo do treino
-      try {
-        await _health.writeHealthData(
-          value: estimatedCalories.toDouble(),
-          type: HealthDataType.ACTIVE_ENERGY_BURNED,
-          startTime: startTime,
-          endTime: endTime,
-          unit: HealthDataUnit.KILOCALORIE,
-        );
-      } catch (e) {
-        debugPrint('Aviso ao gravar calorias isoladas: $e');
-      }
+      bool success = includeCalories
+          ? await _health.writeWorkoutData(
+              activityType: HealthWorkoutActivityType.STRENGTH_TRAINING,
+              title: title,
+              start: startTime,
+              end: endTime,
+              totalEnergyBurned: caloriesBurned,
+              totalEnergyBurnedUnit: HealthDataUnit.KILOCALORIE,
+            )
+          : await _health.writeWorkoutData(
+              activityType: HealthWorkoutActivityType.STRENGTH_TRAINING,
+              title: title,
+              start: startTime,
+              end: endTime,
+            );
 
-      // 2. Grava a sessão de treino com as calorias da IA acopladas
-      bool success = await _health.writeWorkoutData(
-        activityType: HealthWorkoutActivityType.STRENGTH_TRAINING,
-        title: title,
-        start: startTime,
-        end: endTime,
-        totalEnergyBurned: estimatedCalories,
-        totalEnergyBurnedUnit: HealthDataUnit.KILOCALORIE,
-      );
-
-      // 3. Fallback caso o aparelho bloqueie o totalEnergyBurned
-      if (!success) {
+      if (!success && includeCalories) {
         success = await _health.writeWorkoutData(
           activityType: HealthWorkoutActivityType.STRENGTH_TRAINING,
           title: title,
@@ -95,12 +137,12 @@ class HealthService {
 
       return success;
     } catch (e) {
-      debugPrint('Erro ao exportar treino para o Google Health: $e');
+      debugPrint('Erro ao exportar treino para o Google Health Connect: $e');
       return false;
     }
   }
 
-  /// Busca o total de passos do dia sem somar aplicativos duplicados
+  /// Busca o total de passos do dia usando a fonte configurada (sem somar apps duplicados)
   static Future<int> getTodaySteps() async {
     if (kIsWeb) return 0;
 
@@ -109,7 +151,6 @@ class HealthService {
       final now = DateTime.now();
       final midnight = DateTime(now.year, now.month, now.day);
 
-      // Busca os registos detalhados de passos de hoje
       List<HealthDataPoint> points = await _health.getHealthDataFromTypes(
         types: [HealthDataType.STEPS],
         startTime: midnight,
@@ -117,18 +158,15 @@ class HealthService {
       );
 
       if (points.isEmpty) {
-        int? fallbackSteps = await _health.getTotalStepsInInterval(midnight, now);
-        return fallbackSteps ?? 0;
+        return await _health.getTotalStepsInInterval(midnight, now) ?? 0;
       }
 
-      // Remove registos idênticos duplicados
       points = _health.removeDuplicates(points);
 
-      // Agrupa o total de passos por aplicativo de origem (para não somar Fitbit + Google Fit + Samsung Health)
       final Map<String, int> stepsBySource = {};
-
       for (final p in points) {
-        final String source = (p.sourceName.isNotEmpty ? p.sourceName : p.sourceId).toLowerCase();
+        final String source =
+            (p.sourceName.isNotEmpty ? p.sourceName : p.sourceId).toLowerCase();
         int val = 0;
 
         if (p.value is NumericHealthValue) {
@@ -140,31 +178,36 @@ class HealthService {
         stepsBySource[source] = (stepsBySource[source] ?? 0) + val;
       }
 
+      if (stepsBySource.isEmpty) return 0;
       debugPrint('Passos por fonte no Health Connect: $stepsBySource');
 
-      // 1ª Prioridade: Se o Fitbit tiver enviado passos hoje, usa exatamente o valor do Fitbit
-      for (final entry in stepsBySource.entries) {
-        if (entry.key.contains('fitbit')) {
-          return entry.value;
+      final preferred = await getPreferredStepsSource();
+      int? pickByTokens(List<String> tokens) {
+        for (final entry in stepsBySource.entries) {
+          if (tokens.any((t) => entry.key.contains(t))) {
+            return entry.value;
+          }
         }
+        return null;
       }
 
-      // 2ª Prioridade: Google Fit
-      for (final entry in stepsBySource.entries) {
-        if (entry.key.contains('fitness') || entry.key.contains('google')) {
-          return entry.value;
-        }
+      if (preferred == 'fitbit') {
+        final v = pickByTokens(const ['fitbit']);
+        if (v != null) return v;
+      } else if (preferred == 'google_fit') {
+        final v = pickByTokens(const ['fitness', 'google']);
+        if (v != null) return v;
+      } else if (preferred == 'samsung') {
+        final v = pickByTokens(const ['shealth', 'samsung']);
+        if (v != null) return v;
       }
 
-      // 3ª Prioridade: Samsung Health
-      for (final entry in stepsBySource.entries) {
-        if (entry.key.contains('shealth') || entry.key.contains('samsung')) {
-          return entry.value;
-        }
+      // Modo automático ou fallback: retorna a maior fonte única (nunca soma fontes duplicadas)
+      int best = 0;
+      for (final v in stepsBySource.values) {
+        if (v > best) best = v;
       }
-
-      // Caso seja outra fonte única, retorna a primeira sem somar fontes diferentes
-      return stepsBySource.values.first;
+      return best;
     } catch (e) {
       debugPrint('Erro ao ler passos filtrados: $e');
       try {

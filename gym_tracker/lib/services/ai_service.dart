@@ -1,306 +1,233 @@
-import 'dart:convert';
-import 'package:flutter/material.dart';
-import 'package:http/http.dart' as http;
+import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'gemini_client.dart';
 
 class AiWorkoutService {
+  static final Map<String, List<String>> _alternativesCache = {};
+
+  static String _extractJsonObject(String raw) {
+    final cleaned = GeminiClient.stripCodeFences(raw);
+    final int start = cleaned.indexOf('{');
+    final int end = cleaned.lastIndexOf('}');
+    if (start != -1 && end != -1 && end > start) {
+      return cleaned.substring(start, end + 1);
+    }
+    return cleaned;
+  }
+
   static Future<String> generateWorkout(String prompt) async {
     final prefs = await SharedPreferences.getInstance();
-    
-    final apiKey = prefs.getString('apiKey') ?? '';
-    String model = prefs.getString('geminiModel') ?? 'gemini-3.8-flash';
-    
-    // Trava de segurança: Se o cache antigo ainda tiver a versão 1.5, força a transição para a 3.8
-    if (model == 'gemini-1.5-flash') {
-      model = 'gemini-3.8-flash';
-      await prefs.setString('geminiModel', model);
-    }
-    
-    final age = prefs.getString('userAge') ?? 'Não informado';
+    final age = prefs.getString('userAge') ?? 'Não informada';
     final weight = prefs.getString('userWeight') ?? 'Não informado';
     final goal = prefs.getString('userGoal') ?? 'Hipertrofia';
 
-    if (apiKey.trim().isEmpty) {
-      throw Exception('A chave da API está vazia ou não foi carregada. Vá ao Perfil e clique em "Salvar Alterações".');
-    }
-
-    final url = Uri.parse('https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=${apiKey.trim()}');
-
     final enrichedPrompt = '''
-    Atua como um personal trainer especialista.
-    O utilizador tem as seguintes características:
-    - Idade: $age anos
-    - Peso: $weight kg
-    - Objetivo: $goal
-    
-    Pedido do utilizador: $prompt
-    
-    Retorna o treino ESTRITAMENTE num formato JSON válido, com a seguinte estrutura e mais nada:
+Atue como um personal trainer especialista em musculação.
+O usuário tem as seguintes características:
+- Idade: $age anos
+- Peso: $weight kg
+- Objetivo: $goal
+
+Pedido do usuário: $prompt
+
+Retorne o treino ESTRITAMENTE em formato JSON válido, em Português do Brasil, com a estrutura abaixo e mais nada:
+{
+  "name": "Nome do Treino (ex: Treino A - Peito)",
+  "exercises": [
     {
-      "name": "Nome do Treino (ex: Treino A - Peito)",
-      "exercises": [
-        {
-          "name": "Nome do Exercício",
-          "sets": 4,
-          "reps": "10-12",
-          "load": 20
-        }
-      ]
+      "name": "Nome do Exercício",
+      "sets": 4,
+      "reps": "10-12",
+      "load": 20
     }
-    ''';
+  ]
+}
+''';
 
-    try {
-      final response = await http.post(
-        url,
-        headers: {'Content-Type': 'application/json'},
-        body: jsonEncode({
-          "contents": [
-            {
-              "parts": [
-                {"text": enrichedPrompt}
-              ]
-            }
-          ],
-          "generationConfig": {
-            "responseMimeType": "application/json", 
-          }
-        }),
-      );
+    final raw = await GeminiClient.generateJson(
+      model: GeminiConfig.smartModel,
+      thinkingLevel: GeminiThinkingLevel.low,
+      parts: [
+        {'text': enrichedPrompt},
+      ],
+      timeout: const Duration(seconds: 30),
+    );
 
-      if (response.statusCode == 200) {
-        final data = jsonDecode(response.body);
-        
-        if (data['candidates'] != null && data['candidates'].isNotEmpty) {
-          final content = data['candidates'][0]['content'];
-          if (content != null && content['parts'] != null && content['parts'].isNotEmpty) {
-            String textResponse = content['parts'][0]['text'];
-            
-            textResponse = textResponse.replaceAll('```json', '').replaceAll('```', '').trim();
-            
-            return textResponse;
-          }
-        }
-        throw Exception('Formato de resposta inesperado da API.');
-      } else {
-        final errorData = jsonDecode(response.body);
-        final errorMessage = errorData['error']?['message'] ?? 'Erro desconhecido';
-        throw Exception('Erro ${response.statusCode}: $errorMessage');
-      }
-    } catch (e) {
-      throw Exception('$e');
-    }
+    return _extractJsonObject(raw);
   }
+
   static Future<String> analyzeWorkoutImage(String base64Image) async {
     final prefs = await SharedPreferences.getInstance();
-    final apiKey = prefs.getString('apiKey') ?? '';
-    String model = prefs.getString('geminiModel') ?? 'gemini-3.8-flash';
-    
-    if (model == 'gemini-1.5-flash') {
-      model = 'gemini-3.8-flash';
-      await prefs.setString('geminiModel', model);
-    }
-
     final experience = prefs.getString('userExperience') ?? 'Intermediário';
     final goal = prefs.getString('userGoal') ?? 'Hipertrofia';
 
-    if (apiKey.trim().isEmpty) {
-      throw Exception('Chave da API vazia.');
-    }
-
-    final url = Uri.parse('https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=${apiKey.trim()}');
-
     final prompt = '''
-    Analisa esta imagem que contém um roteiro de treinos (pode ser uma foto de papel ou print de PDF).
-    Extrai todos os exercícios listados.
-    
-    REGRAS DE INFERÊNCIA:
-    - Se a imagem indicar séries e repetições (ex: 3x12), usa esses valores.
-    - Se a imagem NÃO indicar séries/repetições, infere os melhores valores baseados num utilizador de nível $experience com foco em $goal.
-    - Se não houver carga (kg) indicada, define "load": 0.
-    
-    Retorna ESTRITAMENTE num formato JSON válido:
+Analise esta imagem que contém uma ficha de treinos (pode ser foto de papel ou print de PDF).
+Extraia todos os exercícios listados em Português do Brasil.
+
+REGRAS DE INFERÊNCIA:
+- Se a imagem indicar séries e repetições (ex: 3x12), use esses valores.
+- Se a imagem NÃO indicar séries/repetições, infira valores adequados para um usuário de nível $experience com foco em$goal.
+- Se não houver carga (kg) indicada, defina "load": 0.
+
+Retorne ESTRITAMENTE em formato JSON válido:
+{
+  "name": "Nome do Treino Identificado (ex: Treino A, Costas, etc.)",
+  "exercises": [
     {
-      "name": "Nome do Treino Identificado (ex: Treino A, Costas, etc)",
-      "exercises": [
+      "name": "Nome do Exercício",
+      "sets": 4,
+      "reps": "10-12",
+      "load": 0
+    }
+  ]
+}
+''';
+
+    final raw = await GeminiClient.generateJson(
+      model: GeminiConfig.smartModel,
+      thinkingLevel: GeminiThinkingLevel.low,
+      parts: [
+        {'text': prompt},
         {
-          "name": "Nome do Exercício",
-          "sets": 4,
-          "reps": "10-12",
-          "load": 0
-        }
-      ]
-    }
-    ''';
+          'inlineData': {
+            'mimeType': 'image/jpeg',
+            'data': base64Image,
+          },
+        },
+      ],
+      timeout: const Duration(seconds: 35),
+    );
 
-    try {
-      final response = await http.post(
-        url,
-        headers: {'Content-Type': 'application/json'},
-        body: jsonEncode({
-          "contents": [
-            {
-              "parts": [
-                {"text": prompt},
-                {
-                  "inlineData": {
-                    "mimeType": "image/jpeg",
-                    "data": base64Image
-                  }
-                }
-              ]
-            }
-          ],
-          "generationConfig": {
-            "responseMimeType": "application/json", 
-          }
-        }),
-      );
-
-      if (response.statusCode == 200) {
-        final data = jsonDecode(response.body);
-        if (data['candidates'] != null && data['candidates'].isNotEmpty) {
-          String textResponse = data['candidates'][0]['content']['parts'][0]['text'];
-          return textResponse.replaceAll('```json', '').replaceAll('```', '').trim();
-        }
-        throw Exception('Formato de resposta inesperado.');
-      } else {
-        final errorData = jsonDecode(response.body);
-        throw Exception('Erro ${response.statusCode}: ${errorData['error']?['message']}');
-      }
-    } catch (e) {
-      throw Exception('$e');
-    }
+    return _extractJsonObject(raw);
   }
+
   static Future<String> explainExercise(String exerciseName) async {
-    final prefs = await SharedPreferences.getInstance();
-    final apiKey = prefs.getString('apiKey') ?? '';
-    String model = prefs.getString('geminiModel') ?? 'gemini-3.8-flash';
+    final prompt = '''
+Atue como um personal trainer especialista em biomecânica.
+Explique em Português do Brasil, de forma breve, direta e segura, como executar o exercício "$exerciseName".
+Divida a resposta em 2 pontos curtos:
+1. Postura inicial.
+2. Movimento e respiração.
+Não use formatações complexas, apenas texto limpo.
+''';
 
-    if (model == 'gemini-1.5-flash') {
-      model = 'gemini-3.8-flash';
-      await prefs.setString('geminiModel', model);
+    return GeminiClient.generateText(
+      model: GeminiConfig.fastModel,
+      thinkingLevel: GeminiThinkingLevel.minimal,
+      prompt: prompt,
+      timeout: const Duration(seconds: 15),
+    );
+  }
+
+  /// Sugere 4 exercícios substitutos equivalentes (com cache em memória para evitar chamadas repetidas)
+  static Future<List<String>> suggestExerciseAlternatives(
+    String exerciseName,
+  ) async {
+    final cacheKey = exerciseName.trim().toLowerCase();
+    if (cacheKey.isEmpty) return const [];
+
+    final cached = _alternativesCache[cacheKey];
+    if (cached != null && cached.isNotEmpty) {
+      return cached;
     }
 
-    if (apiKey.trim().isEmpty) {
-      throw Exception('A chave da API está vazia.');
+    if (!await GeminiClient.hasApiKey()) {
+      return const [];
     }
-
-    final url = Uri.parse('https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=${apiKey.trim()}');
 
     final prompt = '''
-    Atua como um personal trainer especialista em biomecânica.
-    Explica de forma breve, direta e segura como executar o exercício "$exerciseName".
-    Divide a resposta em 2 pontos curtos:
-    1. Postura inicial.
-    2. Movimento e Respiração.
-    Não uses formatações complexas, apenas texto limpo.
-    ''';
+O usuário está na academia e o aparelho do exercício "$exerciseName" está ocupado.
+Sugira exatamente 4 exercícios substitutos equivalentes que trabalhem o mesmo músculo principal usando outros equipamentos.
+Responda APENAS com os 4 nomes em Português do Brasil separados por ponto e vírgula (;), sem numeração e sem explicações.
+''';
 
-    try {
-      final response = await http.post(
-        url,
-        headers: {'Content-Type': 'application/json'},
-        body: jsonEncode({
-          "contents": [{"parts": [{"text": prompt}]}],
-          "generationConfig": {"temperature": 0.3} // Temperatura baixa para respostas diretas e factuais
-        }),
-      );
+    final text = await GeminiClient.generateText(
+      model: GeminiConfig.fastModel,
+      thinkingLevel: GeminiThinkingLevel.minimal,
+      prompt: prompt,
+      timeout: const Duration(seconds: 6),
+    );
 
-      if (response.statusCode == 200) {
-        final data = jsonDecode(response.body);
-        if (data['candidates'] != null && data['candidates'].isNotEmpty) {
-          return data['candidates'][0]['content']['parts'][0]['text'].trim();
-        }
-        throw Exception('Resposta vazia da IA.');
-      } else {
-        throw Exception('Erro ao contactar a IA.');
-      }
-    } catch (e) {
-      throw Exception('Erro: $e');
+    final parsed = text
+        .split(';')
+        .map((s) => s.trim())
+        .where((s) => s.isNotEmpty && s.toLowerCase() != cacheKey)
+        .take(4)
+        .toList();
+
+    if (parsed.isNotEmpty) {
+      _alternativesCache[cacheKey] = parsed;
     }
+    return parsed;
   }
 
-  /// Calcula as calorias gastas no treino usando o Gemini com base nos exercícios, cargas, reps e duração
+  /// Calcula as calorias gastas no treino usando o modelo rápido (Flash-Lite) com fallback offline
   static Future<int> estimateWorkoutCalories({
-    required List<Map<String, dynamic>> completedExercises,
+    required List<GeminiJson> completedExercises,
     required int durationMinutes,
   }) async {
-    // Cálculo de segurança (fallback) caso esteja sem internet no momento de fechar o treino
     int totalSets = 0;
-    for (var ex in completedExercises) {
+    for (final ex in completedExercises) {
       if (ex['sets'] is List) {
-        totalSets += (ex['sets'] as List).where((s) => s['isCompleted'] == true).length;
+        totalSets += (ex['sets'] as List)
+            .where((s) =>
+                s is Map &&
+                (s['isCompleted'] == true || s['isCompleted'] == 'true'))
+            .length;
       }
     }
     final int fallbackCalories = (totalSets * 6) + (durationMinutes * 3);
 
     try {
-      final prefs = await SharedPreferences.getInstance();
-      final apiKey = prefs.getString('apiKey') ?? '';
-      String model = prefs.getString('geminiModel') ?? 'gemini-3.8-flash';
-
-      if (model == 'gemini-1.5-flash') {
-        model = 'gemini-3.8-flash';
-        await prefs.setString('geminiModel', model);
+      if (!await GeminiClient.hasApiKey()) {
+        return fallbackCalories;
       }
 
-      if (apiKey.trim().isEmpty) return fallbackCalories;
-
-      final url = Uri.parse('https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=${apiKey.trim()}');
-
-      // Monta o resumo detalhado do que o utilizador realmente levantou
-      StringBuffer summary = StringBuffer();
-      for (var ex in completedExercises) {
+      final summary = StringBuffer();
+      for (final ex in completedExercises) {
         summary.writeln('- Exercício: ${ex['name']}');
         if (ex['sets'] is List) {
-          for (var s in ex['sets']) {
-            if (s['isCompleted'] == true) {
-              summary.writeln('  • Série concluída: ${s['weight']} kg x ${s['reps']} reps');
+          for (final s in (ex['sets'] as List)) {
+            if (s is Map &&
+                (s['isCompleted'] == true || s['isCompleted'] == 'true')) {
+              summary.writeln(
+                '  • Série concluída: ${s['weight']} kg x${s['reps']} reps',
+              );
             }
           }
         }
       }
 
       final prompt = '''
-      Atua como um fisiologista do exercício especialista em musculação e hipertrofia.
-      Calcula uma estimativa realista de calorias gastas (em kcal) para esta sessão de treino:
-      Duração total da sessão: $durationMinutes minutos.
-      Exercícios, cargas e repetições executadas:
-      $summary
+Atue como um fisiologista do exercício especialista em musculação e hipertrofia.
+Calcule uma estimativa realista de calorias gastas (em kcal) para esta sessão de treino:
+Duração total da sessão: $durationMinutes minutos.
+Exercícios, cargas e repetições executadas:
+$summary
 
-      Avalia se os exercícios são compostos/multiarticulares (que exigem maior recrutamento muscular e gasto energético) ou isolados, bem como a tonelagem levantada (carga x repetições) e a duração.
-      Responde APENAS com um número inteiro representando o total estimado de kcal (exemplo: 310). Não escrevas mais nenhuma palavra, explicação ou unidade.
-      ''';
+Avalie se os exercícios são compostos/multiarticulares ou isolados, a tonelagem levantada (carga x repetições) e a duração.
+Responda APENAS com um número inteiro representando o total estimado de kcal (exemplo: 310). Não escreva mais nenhuma palavra, explicação ou unidade.
+''';
 
-      final response = await http.post(
-        url,
-        headers: {'Content-Type': 'application/json'},
-        body: jsonEncode({
-          "contents": [{"parts": [{"text": prompt}]}],
-          "generationConfig": {"temperature": 0.1}
-        }),
-      ).timeout(const Duration(seconds: 8)); // Timeout de 8s para não travar a finalização
+      final text = await GeminiClient.generateText(
+        model: GeminiConfig.fastModel,
+        thinkingLevel: GeminiThinkingLevel.minimal,
+        prompt: prompt,
+        timeout: const Duration(seconds: 8),
+      );
 
-      if (response.statusCode == 200) {
-        final data = jsonDecode(response.body);
-        if (data['candidates'] != null && data['candidates'].isNotEmpty) {
-          String text = data['candidates'][0]['content']['parts'][0]['text'].toString().trim();
-          final RegExp regExp = RegExp(r'\d+');
-          final match = regExp.firstMatch(text);
-          if (match != null) {
-            int? aiCalories = int.tryParse(match.group(0)!);
-            if (aiCalories != null && aiCalories > 0) {
-              return aiCalories;
-            }
-          }
+      final match = RegExp(r'\d+').firstMatch(text);
+      if (match != null) {
+        final aiCalories = int.tryParse(match.group(0)!);
+        if (aiCalories != null && aiCalories > 0) {
+          return aiCalories;
         }
       }
       return fallbackCalories;
     } catch (e) {
-      debugPrint('Aviso: Usando cálculo de calorias offline ($e)');
+      debugPrint('Aviso: usando cálculo de calorias offline ($e)');
       return fallbackCalories;
     }
   }
-
-
 }

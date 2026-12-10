@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:http/http.dart' as http;
 import 'package:image_picker/image_picker.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -734,52 +733,14 @@ class _ActiveWorkoutViewState extends State<ActiveWorkoutView> {
     final fallback = _getInstantFallbackAlternatives(exerciseName);
 
     try {
-      final prefs = await SharedPreferences.getInstance();
-      final apiKey = prefs.getString('apiKey') ?? '';
-      final String model = prefs.getString('geminiModel') ?? 'gemini-2.5-flash';
-      if (apiKey.trim().isEmpty) return fallback;
-
-      final url = Uri.parse(
-        'https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=${apiKey.trim()}',
-      );
-      final prompt = '''
-      O usuário está na academia e o aparelho do exercício "$exerciseName" está ocupado.
-      Sugira exatamente 4 exercícios substitutos equivalentes que trabalhem o mesmo músculo principal usando outros equipamentos.
-      Responda APENAS com os 4 nomes em Português separados por ponto e vírgula (;), sem numeração e sem explicações.
-      ''';
-
-      final response = await http
-          .post(
-            url,
-            headers: {'Content-Type': 'application/json'},
-            body: jsonEncode({
-              'contents': [
-                {
-                  'parts': [
-                    {'text': prompt}
-                  ]
-                }
-              ],
-              'generationConfig': {'temperature': 0.3}
-            }),
-          )
-          .timeout(const Duration(seconds: 6));
-
-      if (response.statusCode == 200) {
-        final data = jsonDecode(response.body);
-        final String raw =
-            data['candidates']?[0]?['content']?['parts']?[0]?['text']?.toString() ??
-                '';
-        final List<String> parsed = raw
-            .split(';')
-            .map((s) => s.replaceAll('\n', '').trim())
-            .where((s) =>
-                s.isNotEmpty &&
-                s.toLowerCase() != exerciseName.trim().toLowerCase())
-            .toList();
-        if (parsed.isNotEmpty) return parsed.take(4).toList();
+      final aiResults =
+          await AiWorkoutService.suggestExerciseAlternatives(exerciseName);
+      if (aiResults.isNotEmpty) {
+        return aiResults;
       }
-    } catch (_) {}
+    } catch (e) {
+      debugPrint('Usando alternativas locais para $exerciseName: $e');
+    }
 
     return fallback;
   }

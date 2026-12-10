@@ -7,6 +7,7 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../services/ai_coach_service.dart';
 import '../services/encrypted_photo_service.dart';
+import '../services/gemini_client.dart';
 import '../theme/gym_theme.dart';
 
 class InitialAssessmentView extends StatefulWidget {
@@ -95,7 +96,7 @@ class _InitialAssessmentViewState extends State<InitialAssessmentView> {
         ..addAll(savedDays);
     }
 
-    final existingKey = (prefs.getString('apiKey') ?? '').trim();
+    final existingKey = await GeminiClient.getApiKey();
     _apiKeyCtrl.text = existingKey;
     _hasSavedApiKey = existingKey.isNotEmpty;
 
@@ -120,7 +121,19 @@ class _InitialAssessmentViewState extends State<InitialAssessmentView> {
 
     final bytes = await file.readAsBytes();
     final label = 'Foto ${_photos.length + 1}';
-    await EncryptedPhotoService.addEncryptedPhoto(bytes, label: label);
+    try {
+      await EncryptedPhotoService.addEncryptedPhoto(bytes, label: label);
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(e.toString().replaceAll('Exception: ', '')),
+            backgroundColor: context.gym.signalEnergy,
+          ),
+        );
+      }
+      return;
+    }
     final updated = await EncryptedPhotoService.loadDecryptedPhotos();
 
     if (mounted) {
@@ -166,7 +179,7 @@ class _InitialAssessmentViewState extends State<InitialAssessmentView> {
       await prefs.setString('userGoal', _goal);
       await prefs.setStringList('userTrainingDays', orderedDays);
       if (apiKey.isNotEmpty) {
-        await prefs.setString('apiKey', apiKey);
+        await GeminiClient.saveApiKey(apiKey);
       }
       await prefs.setBool('assessment_done_$uid', true);
 
@@ -647,7 +660,7 @@ class _InitialAssessmentViewState extends State<InitialAssessmentView> {
                   const SizedBox(width: 10),
                   Expanded(
                     child: Text(
-                      'Criptografia AES-256 local no aparelho. Nunca salvas na nuvem ou galeria.',
+                      'Salvas criptografadas localmente (nunca na galeria). Se você ativar o envio abaixo, as fotos são encaminhadas à API do Google Gemini para análise.',
                       style: GymText.footnote(c).copyWith(color: c.textPrimary),
                     ),
                   ),

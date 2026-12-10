@@ -1,10 +1,11 @@
+import 'dart:async';
 import 'dart:convert';
-import 'dart:typed_data';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
-import 'package:http/http.dart' as http;
+import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'encrypted_photo_service.dart';
+import 'gemini_client.dart';
 
 typedef CoachMap = Map<String, dynamic>;
 
@@ -39,11 +40,13 @@ class WeeklyPlanResult {
   final Map<String, List<CoachMap>> workoutsByDay;
   final Map<String, String> dayTitles;
   final String coachSummary;
+  final bool hadPreviousBackup;
 
   const WeeklyPlanResult({
     required this.workoutsByDay,
     required this.dayTitles,
     required this.coachSummary,
+    this.hadPreviousBackup = false,
   });
 }
 
@@ -69,7 +72,10 @@ class AiCoachService {
     required double? weightKg,
     required double? heightCm,
   }) {
-    if (weightKg == null || heightCm == null || weightKg <= 0 || heightCm <= 50) {
+    if (weightKg == null ||
+        heightCm == null ||
+        weightKg <= 0 ||
+        heightCm <= 50) {
       return null;
     }
     final double heightM = heightCm / 100.0;
@@ -93,36 +99,88 @@ class AiCoachService {
     return BmiResult(value: bmi, category: category);
   }
 
-  static String _stripMarkdownJson(String raw) {
-    var cleaned = raw.trim();
-    cleaned = cleaned.replaceAll(RegExp(r'^```json\s*', multiLine: true), '');
-    cleaned = cleaned.replaceAll(RegExp(r'^```\s*', multiLine: true), '');
-    cleaned = cleaned.replaceAll(RegExp(r'```$', multiLine: true), '');
+  static String _extractJsonObject(String raw) {
+    final cleaned = GeminiClient.stripCodeFences(raw);
     final int start = cleaned.indexOf('{');
     final int end = cleaned.lastIndexOf('}');
     if (start != -1 && end != -1 && end > start) {
       return cleaned.substring(start, end + 1);
     }
-    return cleaned.trim();
+    return cleaned;
   }
 
-  static Future<String> _getApiKey() async {
+  /// Verifica se o usuário já possui exercícios cadastrados antes de sobrescrever a semana
+  static Future<bool> hasExistingWorkoutPlan() async {
     final prefs = await SharedPreferences.getInstance();
-    final key = (prefs.getString('apiKey') ?? '').trim();
-    if (key.isEmpty) {
-      throw Exception(
-        'Configure sua chave da API Gemini na aba Perfil antes de usar a IA.',
-      );
+    final uid = FirebaseAuth.instance.currentUser?.uid ?? 'default';
+    final raw = prefs.getString('gym_workouts_$uid');
+    if (raw == null || raw.isEmpty) return false;
+
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is Map) {
+        for (final value in decoded.values) {
+          if (value is List && value.isNotEmpty) return true;
+        }
+      }
+    } catch (_) {}
+    return false;
+  }
+
+  static Future<bool> hasBackupPlan() async {
+    final prefs = await SharedPreferences.getInstance();
+    final uid = FirebaseAuth.instance.currentUser?.uid ?? 'default';
+    final raw = prefs.getString('gym_workouts_backup_$uid');
+    return raw != null && raw.isNotEmpty;
+  }
+
+  /// Restaura o plano semanal salvo automaticamente antes da última geração por IA
+  static Future<bool> restorePreviousWeeklyPlan() async {
+    final prefs = await SharedPreferences.getInstance();
+    final user = FirebaseAuth.instance.currentUser;
+    final uid = user?.uid ?? 'default';
+
+    final backupWorkouts = prefs.getString('gym_workouts_backup_$uid');
+    if (backupWorkouts == null || backupWorkouts.isEmpty) return false;
+
+    await prefs.setString('gym_workouts_$uid', backupWorkouts);
+
+    final backupTitlesRaw = prefs.getString('workout_titles_backup_$uid');
+    Map<String, String> restoredTitles = {};
+    if (backupTitlesRaw != null && backupTitlesRaw.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(backupTitlesRaw);
+        if (decoded is Map) {
+          for (final day in weekDays) {
+            final t = decoded[day]?.toString() ?? '';
+            if (t.isNotEmpty) {
+              await prefs.setString('workout_title_${uid}_$day', t);
+              restoredTitles[day] = t;
+            } else {
+              await prefs.remove('workout_title_${uid}_$day');
+            }
+          }
+        }
+      } catch (_) {}
     }
-    return key;
+
+    if (user != null) {
+      try {
+        final decodedWorkouts = jsonDecode(backupWorkouts);
+        unawaited(
+          FirebaseFirestore.instance.collection('users').doc(uid).set({
+            'workouts': decodedWorkouts,
+            if (restoredTitles.isNotEmpty) 'workoutTitles': restoredTitles,
+            'updatedAt': DateTime.now().toUtc().toIso8601String(),
+          }, SetOptions(merge: true)).catchError((_) {}),
+        );
+      } catch (_) {}
+    }
+
+    return true;
   }
 
-  static Future<String> _getModel() async {
-    final prefs = await SharedPreferences.getInstance();
-    return prefs.getString('geminiModel') ?? 'gemini-2.5-flash';
-  }
-
-  /// Gera o plano semanal completo considerando IMC, sedentarismo, dias de treino e fotos opcionais
+  /// Gera o plano semanal completo considerando IMC, nível de atividade, dias de treino e fotos opcionais
   static Future<WeeklyPlanResult> generateWeeklyWorkoutPlan({
     required String age,
     required String weightKg,
@@ -136,8 +194,6 @@ class AiCoachService {
       throw Exception('Selecione pelo menos 1 dia de treino na semana.');
     }
 
-    final apiKey = await _getApiKey();
-    final model = await _getModel();
     final w = double.tryParse(weightKg.replaceAll(',', '.'));
     final h = double.tryParse(heightCm.replaceAll(',', '.'));
     final bmi = calculateBmi(weightKg: w, heightCm: h);
@@ -197,46 +253,22 @@ Regras obrigatórias:
 
     for (final p in photos) {
       parts.add({
-        'inline_data': {
-          'mime_type': 'image/jpeg',
+        'inlineData': {
+          'mimeType': 'image/jpeg',
           'data': base64Encode(p.bytes),
         },
       });
     }
 
-    final url = Uri.parse(
-      'https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$apiKey',
+    final rawText = await GeminiClient.generateJson(
+      model: GeminiConfig.smartModel,
+      thinkingLevel: GeminiThinkingLevel.low,
+      parts: parts,
+      timeout: const Duration(seconds: 45),
     );
 
-    final response = await http
-        .post(
-          url,
-          headers: {'Content-Type': 'application/json'},
-          body: jsonEncode({
-            'contents': [
-              {'parts': parts},
-            ],
-            'generationConfig': {
-              'temperature': 0.4,
-              'responseMimeType': 'application/json',
-            },
-          }),
-        )
-        .timeout(const Duration(seconds: 45));
-
-    if (response.statusCode != 200) {
-      throw Exception('Erro na API Gemini (${response.statusCode}).');
-    }
-
-    final body = jsonDecode(response.body);
-    final rawText =
-        body['candidates']?[0]?['content']?['parts']?[0]?['text']?.toString() ??
-            '';
-    if (rawText.isEmpty) {
-      throw Exception('Resposta vazia da IA.');
-    }
-
-    final parsed = CoachMap.from(jsonDecode(_stripMarkdownJson(rawText)) as Map);
+    final parsed =
+        CoachMap.from(jsonDecode(_extractJsonObject(rawText)) as Map);
     final daysNode = parsed['days'] is Map
         ? CoachMap.from(parsed['days'] as Map)
         : <String, dynamic>{};
@@ -278,10 +310,29 @@ Regras obrigatórias:
       workoutsByDay[day] = exList;
     }
 
-    // Persiste o plano semanal no SharedPreferences e no Firestore
     final prefs = await SharedPreferences.getInstance();
     final user = FirebaseAuth.instance.currentUser;
     final uid = user?.uid ?? 'default';
+
+    // Salva backup automático do plano anterior antes de sobrescrever
+    bool savedBackup = false;
+    final previousRaw = prefs.getString('gym_workouts_$uid');
+    if (previousRaw != null && previousRaw.isNotEmpty) {
+      final hadExercises = await hasExistingWorkoutPlan();
+      if (hadExercises) {
+        await prefs.setString('gym_workouts_backup_$uid', previousRaw);
+        final Map<String, String> prevTitles = {};
+        for (final day in weekDays) {
+          final t = prefs.getString('workout_title_${uid}_$day');
+          if (t != null && t.isNotEmpty) prevTitles[day] = t;
+        }
+        await prefs.setString(
+          'workout_titles_backup_$uid',
+          jsonEncode(prevTitles),
+        );
+        savedBackup = true;
+      }
+    }
 
     await prefs.setString('gym_workouts_$uid', jsonEncode(workoutsByDay));
     for (final entry in dayTitles.entries) {
@@ -293,11 +344,15 @@ Regras obrigatórias:
     }
 
     if (user != null) {
-      await FirebaseFirestore.instance.collection('users').doc(uid).set({
-        'workouts': workoutsByDay,
-        'workoutTitles': dayTitles,
-        'updatedAt': DateTime.now().toIso8601String(),
-      }, SetOptions(merge: true)).catchError((_) {});
+      unawaited(
+        FirebaseFirestore.instance.collection('users').doc(uid).set({
+          'workouts': workoutsByDay,
+          'workoutTitles': dayTitles,
+          'updatedAt': DateTime.now().toUtc().toIso8601String(),
+        }, SetOptions(merge: true)).catchError((e) {
+          debugPrint('Sync do plano semanal adiado (offline): $e');
+        }),
+      );
     }
 
     return WeeklyPlanResult(
@@ -305,6 +360,7 @@ Regras obrigatórias:
       dayTitles: dayTitles,
       coachSummary: parsed['coachSummary']?.toString() ??
           'Plano semanal criado com sucesso para os seus dias de treino.',
+      hadPreviousBackup: savedBackup,
     );
   }
 
@@ -312,9 +368,6 @@ Regras obrigatórias:
   static Future<MachineIdentificationResult> identifyMachineExercise(
     Uint8List imageBytes,
   ) async {
-    final apiKey = await _getApiKey();
-    final model = await _getModel();
-
     const prompt = '''
 Analise a foto deste equipamento ou aparelho de academia.
 Identifique qual é a máquina/equipamento e qual o principal exercício executado nela (em Português do Brasil, nome comum usado em academias brasileiras, ex: "Puxada Frontal na Polia", "Cadeira Extensora", "Leg Press 45", "Voador (Peck Deck)").
@@ -331,49 +384,22 @@ Responda EXCLUSIVAMENTE com um JSON válido neste formato:
 }
 ''';
 
-    final url = Uri.parse(
-      'https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$apiKey',
+    final rawText = await GeminiClient.generateJson(
+      model: GeminiConfig.smartModel,
+      thinkingLevel: GeminiThinkingLevel.low,
+      parts: [
+        {'text': prompt},
+        {
+          'inlineData': {
+            'mimeType': 'image/jpeg',
+            'data': base64Encode(imageBytes),
+          },
+        },
+      ],
+      timeout: const Duration(seconds: 25),
     );
 
-    final response = await http
-        .post(
-          url,
-          headers: {'Content-Type': 'application/json'},
-          body: jsonEncode({
-            'contents': [
-              {
-                'parts': [
-                  {'text': prompt},
-                  {
-                    'inline_data': {
-                      'mime_type': 'image/jpeg',
-                      'data': base64Encode(imageBytes),
-                    },
-                  },
-                ],
-              },
-            ],
-            'generationConfig': {
-              'temperature': 0.2,
-              'responseMimeType': 'application/json',
-            },
-          }),
-        )
-        .timeout(const Duration(seconds: 25));
-
-    if (response.statusCode != 200) {
-      throw Exception('Não foi possível analisar a foto (${response.statusCode}).');
-    }
-
-    final body = jsonDecode(response.body);
-    final rawText =
-        body['candidates']?[0]?['content']?['parts']?[0]?['text']?.toString() ??
-            '';
-    if (rawText.isEmpty) {
-      throw Exception('A IA não conseguiu identificar o equipamento.');
-    }
-
-    final data = CoachMap.from(jsonDecode(_stripMarkdownJson(rawText)) as Map);
+    final data = CoachMap.from(jsonDecode(_extractJsonObject(rawText)) as Map);
 
     return MachineIdentificationResult(
       machineName: data['machineName']?.toString() ?? 'Equipamento de Academia',

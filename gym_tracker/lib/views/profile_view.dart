@@ -8,6 +8,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import '../services/ai_coach_service.dart';
 import '../services/encrypted_photo_service.dart';
 import '../services/update_service.dart';
+import '../services/gemini_client.dart';
 import '../services/google_auth_service.dart';
 import '../services/workout_history_service.dart';
 import '../theme/gym_theme.dart';
@@ -163,7 +164,7 @@ class _ProfileViewState extends State<ProfileView> {
     String? goal = prefs.getString('userGoal');
     String? activity = prefs.getString('userActivityLevel');
     List<String>? savedDays = prefs.getStringList('userTrainingDays');
-    final String apiKey = prefs.getString('apiKey') ?? '';
+    final String apiKey = await GeminiClient.getApiKey();
 
     if (user != null) {
       try {
@@ -252,7 +253,7 @@ class _ProfileViewState extends State<ProfileView> {
       await prefs.setString('userActivityLevel', _activityLevel);
       await prefs.setString('userGoal', _selectedGoal);
       await prefs.setStringList('userTrainingDays', orderedDays);
-      await prefs.setString('apiKey', apiKey);
+      await GeminiClient.saveApiKey(apiKey);
       await prefs.setBool('assessment_done_$uid', true);
 
       if (user != null) {
@@ -308,7 +309,19 @@ class _ProfileViewState extends State<ProfileView> {
 
     final bytes = await file.readAsBytes();
     final label = 'Foto ${_encryptedPhotos.length + 1}';
-    await EncryptedPhotoService.addEncryptedPhoto(bytes, label: label);
+    try {
+      await EncryptedPhotoService.addEncryptedPhoto(bytes, label: label);
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(e.toString().replaceAll('Exception: ', '')),
+            backgroundColor: context.gym.signalEnergy,
+          ),
+        );
+      }
+      return;
+    }
     final updated = await EncryptedPhotoService.loadDecryptedPhotos();
 
     if (mounted) {
@@ -337,6 +350,39 @@ class _ProfileViewState extends State<ProfileView> {
       );
       return;
     }
+
+    final bool hasExistingPlan = await AiCoachService.hasExistingWorkoutPlan();
+    if (hasExistingPlan && mounted) {
+      final cDialog = context.gym;
+      final bool? confirmed = await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          backgroundColor: cDialog.surfacePrimary,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(24),
+            side: BorderSide(color: cDialog.borderSubtle),
+          ),
+          title: Text('Substituir semana atual?', style: GymText.headline(cDialog)),
+          content: Text(
+            'Você já tem treinos cadastrados. Gerar uma nova semana com IA vai substituir sua grade atual (um backup automático será salvo caso queira restaurar depois).',
+            style: GymText.subhead(cDialog).copyWith(color: cDialog.textPrimary),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, false),
+              child: Text('Cancelar', style: TextStyle(color: cDialog.textSecondary)),
+            ),
+            ElevatedButton(
+              onPressed: () => Navigator.pop(dialogContext, true),
+              style: GymButtons.filled(cDialog),
+              child: const Text('Substituir'),
+            ),
+          ],
+        ),
+      );
+      if (confirmed != true) return;
+    }
+    if (!mounted) return;
 
     HapticFeedback.mediumImpact();
     FocusScope.of(context).unfocus();
@@ -1254,7 +1300,7 @@ class _ProfileViewState extends State<ProfileView> {
                             ),
                             const SizedBox(height: 4),
                             Text(
-                              'Criptografia AES-256 local no aparelho. Nunca enviadas para a nuvem; usadas apenas se você ativar na geração da semana.',
+                              'Criptografadas localmente no aparelho. Só são enviadas à API do Google Gemini quando você ativa o uso na geração da semana (sujeito aos termos da sua chave Gemini).',
                               style: GymText.footnote(c).copyWith(height: 1.35),
                             ),
                             const SizedBox(height: 12),
