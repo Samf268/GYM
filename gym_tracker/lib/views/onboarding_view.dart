@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../services/google_auth_service.dart';
 import '../theme/gym_theme.dart';
 
 class OnboardingView extends StatefulWidget {
@@ -18,11 +19,14 @@ class OnboardingView extends StatefulWidget {
 class _OnboardingViewState extends State<OnboardingView> {
   bool _isLoginMode = false;
   bool _isLoading = false;
+  bool _isGoogleLoading = false;
   bool _obscurePassword = true;
 
   final TextEditingController _nameCtrl = TextEditingController();
   final TextEditingController _emailCtrl = TextEditingController();
   final TextEditingController _passwordCtrl = TextEditingController();
+
+  bool get _isBusy => _isLoading || _isGoogleLoading;
 
   @override
   void dispose() {
@@ -44,6 +48,15 @@ class _OnboardingViewState extends State<OnboardingView> {
       case 'wrong-password':
       case 'invalid-credential':
         return 'E-mail ou senha incorretos. Confira os dados e tente novamente.';
+      case 'account-exists-with-different-credential':
+        return 'Já existe uma conta com este e-mail usando outro método de login.';
+      case 'popup-closed-by-user':
+      case 'cancelled-popup-request':
+        return '';
+      case 'popup-blocked':
+        return 'O navegador bloqueou a janela do Google. Permita pop-ups para continuar.';
+      case 'unauthorized-domain':
+        return 'Domínio não autorizado no Firebase Authentication.';
       case 'too-many-requests':
         return 'Muitas tentativas seguidas. Aguarde alguns instantes e tente novamente.';
       case 'network-request-failed':
@@ -54,7 +67,7 @@ class _OnboardingViewState extends State<OnboardingView> {
   }
 
   void _showMessage(String message, {bool isError = true}) {
-    if (!mounted) return;
+    if (!mounted || message.trim().isEmpty) return;
     final c = context.gym;
     ScaffoldMessenger.of(context).clearSnackBars();
     ScaffoldMessenger.of(context).showSnackBar(
@@ -66,7 +79,7 @@ class _OnboardingViewState extends State<OnboardingView> {
   }
 
   Future<void> _submit() async {
-    if (_isLoading) return;
+    if (_isBusy) return;
     FocusScope.of(context).unfocus();
 
     final name = _nameCtrl.text.trim();
@@ -124,7 +137,7 @@ class _OnboardingViewState extends State<OnboardingView> {
             'name': name,
             'email': email,
             'assessmentDone': false,
-            'createdAt': DateTime.now().toIso8601String(),
+            'createdAt': DateTime.now().toUtc().toIso8601String(),
           }, SetOptions(merge: true));
         }
       }
@@ -139,6 +152,47 @@ class _OnboardingViewState extends State<OnboardingView> {
     } finally {
       if (mounted) {
         setState(() => _isLoading = false);
+      }
+    }
+  }
+
+  Future<void> _signInWithGoogle() async {
+    if (_isBusy) return;
+    FocusScope.of(context).unfocus();
+    HapticFeedback.mediumImpact();
+    setState(() => _isGoogleLoading = true);
+
+    try {
+      final result = await GoogleAuthService.signInWithGoogle();
+      if (result != null && mounted) {
+        widget.onFinish();
+      }
+    } on PlatformException catch (e) {
+      if (e.code == 'sign_in_canceled' || e.code == 'canceled') {
+        return;
+      }
+      final String msg = e.message ?? '';
+      if (msg.contains('ApiException: 10') ||
+          e.code == 'sign_in_failed' && msg.contains('10')) {
+        _showMessage(
+          'Erro de assinatura OAuth (código 10). Confira o SHA-1 e o google-services.json no Firebase.',
+        );
+      } else if (e.code == 'network_error') {
+        _showMessage(
+          'Sem conexão com a internet. Verifique sua rede e tente novamente.',
+        );
+      } else {
+        _showMessage(
+          msg.isNotEmpty ? msg : 'Não foi possível entrar com o Google agora.',
+        );
+      }
+    } on FirebaseAuthException catch (e) {
+      _showMessage(_friendlyAuthError(e));
+    } catch (e) {
+      _showMessage(e.toString().replaceAll('Exception: ', ''));
+    } finally {
+      if (mounted) {
+        setState(() => _isGoogleLoading = false);
       }
     }
   }
@@ -180,7 +234,6 @@ class _OnboardingViewState extends State<OnboardingView> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    // Identidade do aplicativo
                     Center(
                       child: Container(
                         width: 64,
@@ -230,7 +283,7 @@ class _OnboardingViewState extends State<OnboardingView> {
                             label: 'Criar conta',
                             selected: !_isLoginMode,
                             onTap: () {
-                              if (_isLoginMode) {
+                              if (_isLoginMode && !_isBusy) {
                                 HapticFeedback.selectionClick();
                                 setState(() => _isLoginMode = false);
                               }
@@ -241,7 +294,7 @@ class _OnboardingViewState extends State<OnboardingView> {
                             label: 'Entrar',
                             selected: _isLoginMode,
                             onTap: () {
-                              if (!_isLoginMode) {
+                              if (!_isLoginMode && !_isBusy) {
                                 HapticFeedback.selectionClick();
                                 setState(() => _isLoginMode = true);
                               }
@@ -253,7 +306,6 @@ class _OnboardingViewState extends State<OnboardingView> {
 
                     const SizedBox(height: 18),
 
-                    // Card principal de credenciais
                     GymSurfaceCard(
                       padding: const EdgeInsets.all(20),
                       child: Column(
@@ -316,8 +368,7 @@ class _OnboardingViewState extends State<OnboardingView> {
                             Align(
                               alignment: Alignment.centerRight,
                               child: TextButton(
-                                onPressed:
-                                    _isLoading ? null : _sendPasswordReset,
+                                onPressed: _isBusy ? null : _sendPasswordReset,
                                 child: Text(
                                   'Esqueci minha senha',
                                   style: TextStyle(
@@ -330,8 +381,9 @@ class _OnboardingViewState extends State<OnboardingView> {
                             ),
                           ] else
                             const SizedBox(height: 20),
+
                           GymGlassButton(
-                            onPressed: _isLoading ? null : _submit,
+                            onPressed: _isBusy ? null : _submit,
                             isLoading: _isLoading,
                             icon: _isLoginMode
                                 ? LucideIcons.arrowRight
@@ -339,6 +391,63 @@ class _OnboardingViewState extends State<OnboardingView> {
                             label: _isLoginMode
                                 ? 'Entrar na conta'
                                 : 'Criar conta',
+                          ),
+
+                          const SizedBox(height: 16),
+
+                          Row(
+                            children: [
+                              Expanded(child: Divider(color: c.borderSubtle)),
+                              Padding(
+                                padding:
+                                    const EdgeInsets.symmetric(horizontal: 12),
+                                child: Text('ou', style: GymText.caption1(c)),
+                              ),
+                              Expanded(child: Divider(color: c.borderSubtle)),
+                            ],
+                          ),
+
+                          const SizedBox(height: 16),
+
+                          OutlinedButton(
+                            onPressed: _isBusy ? null : _signInWithGoogle,
+                            style: OutlinedButton.styleFrom(
+                              minimumSize: const Size(double.infinity, 50),
+                              backgroundColor: c.bgCanvas,
+                              foregroundColor: c.textPrimary,
+                              side: BorderSide(color: c.borderSubtle),
+                              shape: const StadiumBorder(),
+                            ),
+                            child: _isGoogleLoading
+                                ? SizedBox(
+                                    width: 20,
+                                    height: 20,
+                                    child: CircularProgressIndicator(
+                                      color: c.accent,
+                                      strokeWidth: 2,
+                                    ),
+                                  )
+                                : Row(
+                                    mainAxisAlignment: MainAxisAlignment.center,
+                                    children: [
+                                      const SizedBox(
+                                        width: 20,
+                                        height: 20,
+                                        child: CustomPaint(
+                                          painter: _GoogleMarkPainter(),
+                                        ),
+                                      ),
+                                      const SizedBox(width: 10),
+                                      Text(
+                                        'Continuar com o Google',
+                                        style: TextStyle(
+                                          color: c.textPrimary,
+                                          fontSize: 15,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
                           ),
                         ],
                       ),
@@ -435,4 +544,40 @@ class _OnboardingViewState extends State<OnboardingView> {
       ),
     );
   }
+}
+
+class _GoogleMarkPainter extends CustomPainter {
+  const _GoogleMarkPainter();
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final double w = size.width;
+    final double h = size.height;
+    final Offset center = Offset(w / 2, h / 2);
+    final double radius = w * 0.39;
+    final double stroke = w * 0.19;
+    final Rect rect = Rect.fromCircle(center: center, radius: radius);
+
+    Paint arcPaint(Color color) => Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = stroke
+      ..strokeCap = StrokeCap.butt;
+
+    const double deg = 3.141592653589793 / 180.0;
+
+    canvas.drawArc(rect, 212 * deg, 106 * deg, false, arcPaint(const Color(0xFFEA4335)));
+    canvas.drawArc(rect, 148 * deg, 66 * deg, false, arcPaint(const Color(0xFFFBBC05)));
+    canvas.drawArc(rect, 44 * deg, 106 * deg, false, arcPaint(const Color(0xFF34A853)));
+    canvas.drawArc(rect, -4 * deg, 50 * deg, false, arcPaint(const Color(0xFF4285F4)));
+
+    canvas.drawLine(
+      Offset(center.dx, center.dy),
+      Offset(center.dx + radius + stroke * 0.48, center.dy),
+      arcPaint(const Color(0xFF4285F4)),
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
 }

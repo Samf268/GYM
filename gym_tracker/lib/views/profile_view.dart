@@ -8,6 +8,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import '../services/ai_coach_service.dart';
 import '../services/encrypted_photo_service.dart';
 import '../services/update_service.dart';
+import '../services/google_auth_service.dart';
 import '../services/workout_history_service.dart';
 import '../theme/gym_theme.dart';
 
@@ -839,7 +840,7 @@ class _ProfileViewState extends State<ProfileView> {
     );
 
     if (confirmed == true) {
-      await FirebaseAuth.instance.signOut();
+      await GoogleAuthService.signOut();
     }
   }
 
