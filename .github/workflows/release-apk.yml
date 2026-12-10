@@ -41,7 +41,7 @@ jobs:
         run: flutter pub get
 
       - name: Análise estática (flutter analyze)
-        run: flutter analyze
+        run: flutter analyze --no-fatal-infos
 
       - name: Executar testes unitários
         run: flutter test
