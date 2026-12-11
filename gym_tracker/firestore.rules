@@ -1,20 +1,46 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    
-    // Regra para o histórico de treinos
-    match /workout_history/{document} {
-      // O utilizador tem de ter sessão iniciada
-      // Na CRIAÇÃO: O UID enviado tem de ser o dele próprio
-      allow create: if request.auth != null && request.auth.uid == request.resource.data.userUid;
-      
-      // Na LEITURA/ATUALIZAÇÃO/APAGAR: O documento tem de pertencer ao UID dele
-      allow read, update, delete: if request.auth != null && request.auth.uid == resource.data.userUid;
+    function isSignedIn() {
+      return request.auth != null;
     }
 
-    // Regra para os perfis dos utilizadores
-    match /users/{userId} {
-      allow read, write: if request.auth != null && request.auth.uid == userId;
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isValidWorkoutSession(data) {
+      return data.userUid is string
+        && data.userUid == request.auth.uid
+        && data.name is string
+        && data.name.size() > 0
+        && data.name.size() <= 160
+        && data.dateIso is string
+        && data.dateIso.size() >= 10
+        && data.exercises is list
+        && data.exercises.size() <= 60
+        && (!('calories' in data) || (data.calories is int && data.calories >= 0 && data.calories <= 10000))
+        && (!('durationMinutes' in data) || (data.durationMinutes is int && data.durationMinutes >= 0 && data.durationMinutes <= 1440));
+    }
+
+    // Perfil e plano semanal do usuário
+    match /users/{uid} {
+      allow read, write: if isOwner(uid);
+    }
+
+    // Histórico de treinos (isolamento estrito por userUid)
+    match /workout_history/{sessionId} {
+      allow read: if isSignedIn() && resource.data.userUid == request.auth.uid;
+      allow create: if isSignedIn() && isValidWorkoutSession(request.resource.data);
+      allow update: if isSignedIn()
+        && resource.data.userUid == request.auth.uid
+        && isValidWorkoutSession(request.resource.data);
+      allow delete: if isSignedIn() && resource.data.userUid == request.auth.uid;
+    }
+
+    // Bloqueio padrão para qualquer outra coleção
+    match /{document=**} {
+      allow read, write: if false;
     }
   }
 }

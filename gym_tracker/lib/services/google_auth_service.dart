@@ -3,6 +3,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'account_service.dart';
 
 class GoogleAuthService {
   static const String _webClientId = '46312439935-fuvkrkhn7adgmeh2prj7uvj3enpgvpir.apps.googleusercontent.com';
@@ -13,7 +14,6 @@ class GoogleAuthService {
   );
 
   /// Faz login com Google no Web (popup Firebase) ou no Android (google_sign_in 6.x).
-  /// Retorna null se o usuário cancelar a seleção de conta.
   static Future<UserCredential?> signInWithGoogle() async {
     UserCredential userCredential;
 
@@ -47,6 +47,39 @@ class GoogleAuthService {
       await _syncUserProfile(user);
     }
     return userCredential;
+  }
+
+  /// Reautentica o usuário Google antes de operações sensíveis (como exclusão de conta)
+  static Future<bool> reauthenticateWithGoogle(User user) async {
+    if (kIsWeb) {
+      final provider = GoogleAuthProvider()
+        ..setCustomParameters({'prompt': 'select_account'});
+      await user.reauthenticateWithPopup(provider);
+      return true;
+    }
+
+    try {
+      await _googleSignIn.signOut();
+    } catch (_) {}
+
+    final GoogleSignInAccount? googleUser = await _googleSignIn.signIn();
+    if (googleUser == null) return false;
+
+    final GoogleSignInAuthentication googleAuth =
+        await googleUser.authentication;
+
+    if (googleAuth.idToken == null || googleAuth.idToken!.isEmpty) {
+      throw Exception(
+        'Não foi possível validar o token do Google para reautenticação.',
+      );
+    }
+
+    final OAuthCredential credential = GoogleAuthProvider.credential(
+      accessToken: googleAuth.accessToken,
+      idToken: googleAuth.idToken,
+    );
+    await user.reauthenticateWithCredential(credential);
+    return true;
   }
 
   static Future<void> _syncUserProfile(User user) async {
@@ -84,8 +117,11 @@ class GoogleAuthService {
     }
   }
 
-  /// Encerra sessão no Firebase e limpa a sessão do Google no Android
-  static Future<void> signOut() async {
+  /// Encerra sessão no Firebase, Google e limpa o cache global de perfil
+  static Future<void> signOut({bool clearSessionCache = true}) async {
+    if (clearSessionCache) {
+      await AccountService.clearSessionCacheOnSignOut();
+    }
     if (!kIsWeb) {
       try {
         await _googleSignIn.signOut();

@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gym_tracker/data/exercise_catalog.dart';
 import 'package:gym_tracker/models/workout.dart';
+import 'package:gym_tracker/services/account_service.dart';
 import 'package:gym_tracker/widgets/training_tools_sheet.dart';
 import 'package:gym_tracker/services/workout_analytics_service.dart';
 import 'package:gym_tracker/services/ai_coach_service.dart';
@@ -230,6 +231,56 @@ void main() {
       final b = PlateCalculator.calculate(totalWeight: 15.0, barWeight: 20.0);
       expect(b.platesPerSide, isEmpty);
       expect(b.achievedWeight, 20.0);
+    });
+  });
+
+  group('AccountService', () {
+    test('limpa apenas chaves de sessão no logout preservando históricos offline por UID', () {
+      const allKeys = {
+        'userName',
+        'userGoal',
+        'active_workout_state',
+        'paused_workout_seg',
+        'workout_history_uid1',
+        'gym_workouts_uid1',
+        'theme_mode',
+      };
+
+      final cleared = AccountService.keysToClearOnSignOut(allKeys);
+      expect(cleared, containsAll(['userName', 'userGoal', 'active_workout_state', 'paused_workout_seg']));
+      expect(cleared, isNot(contains('workout_history_uid1')));
+      expect(cleared, isNot(contains('gym_workouts_uid1')));
+      expect(cleared, isNot(contains('theme_mode')));
+    });
+
+    test('remove todas as chaves do UID na exclusão de conta sem afetar outra conta', () {
+      const allKeys = {
+        'userName',
+        'workout_history_uid1',
+        'gym_workouts_uid1',
+        'gym_workouts_backup_uid1',
+        'workout_title_uid1_Seg',
+        'assessment_done_uid1',
+        'gym_enc_body_photos_uid1',
+        'workout_history_uid2',
+        'theme_mode',
+      };
+
+      final cleared = AccountService.keysToClearOnAccountDelete(allKeys, 'uid1');
+      expect(
+        cleared,
+        containsAll([
+          'userName',
+          'workout_history_uid1',
+          'gym_workouts_uid1',
+          'gym_workouts_backup_uid1',
+          'workout_title_uid1_Seg',
+          'assessment_done_uid1',
+          'gym_enc_body_photos_uid1',
+        ]),
+      );
+      expect(cleared, isNot(contains('workout_history_uid2')));
+      expect(cleared, isNot(contains('theme_mode')));
     });
   });
 }

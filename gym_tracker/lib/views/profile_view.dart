@@ -15,6 +15,7 @@ import '../services/update_service.dart';
 import '../services/health_service.dart';
 import '../services/gemini_client.dart';
 import '../services/google_auth_service.dart';
+import '../services/account_service.dart';
 import '../services/workout_history_service.dart';
 import '../theme/gym_theme.dart';
 
@@ -91,8 +92,17 @@ class _ProfileViewState extends State<ProfileView> {
 
   static const List<ChangelogEntry> _changelog = [
     {
-      'version': 'v1.4.4',
+      'version': 'v1.4.5',
       'tag': 'Atual',
+      'items': [
+        'Regras de segurança do Firestore versionadas (firestore.rules) com isolamento estrito por conta.',
+        'Exclusão permanente de conta (LGPD) com reautenticação, limpeza no Firestore, fotos cifradas e chaves locais.',
+        'Limpeza automática de cache de sessão ao trocar de conta sem apagar históricos offline de outros usuários.',
+      ],
+    },
+    {
+      'version': 'v1.4.4',
+      'tag': 'Análise & Ferramentas',
       'items': [
         'PRs automáticos, 1RM estimado (Epley), gráfico de progressão por exercício, volume semanal por grupo muscular e streak semanal.',
         'Coach IA enriquecido com seu histórico recente e PRs + validação e retry automático de JSON.',
@@ -154,6 +164,7 @@ class _ProfileViewState extends State<ProfileView> {
   bool _healthWriteCalories = false;
   String _healthStepsSource = 'auto';
   bool _hasPlanBackup = false;
+  bool _isDeletingAccount = false;
 
   @override
   void initState() {
@@ -890,6 +901,240 @@ class _ProfileViewState extends State<ProfileView> {
 
     if (confirmed == true) {
       await GoogleAuthService.signOut();
+    }
+  }
+
+  Future<void> _confirmDeleteAccount() async {
+    if (_isDeletingAccount) return;
+    HapticFeedback.mediumImpact();
+    final c = context.gym;
+
+    bool removeGeminiKey = false;
+
+    // Etapa 1: Aviso de exclusão irreversível (LGPD)
+    final bool? step1Ok = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (ctx, setModalState) => AlertDialog(
+          backgroundColor: c.surfacePrimary,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(24),
+            side: BorderSide(color: c.signalDestructive.withOpacity(0.45)),
+          ),
+          title: Row(
+            children: [
+              Icon(Icons.warning_amber_rounded,
+                  color: c.signalDestructive, size: 24),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text('Excluir conta?', style: GymText.title3(c)),
+              ),
+            ],
+          ),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Esta ação é permanente e irreversível. Serão apagados seu perfil, plano semanal, todo o histórico no Firestore, fotos corporais criptografadas e a chave AES-256 deste aparelho.',
+                style: GymText.subhead(c).copyWith(color: c.textPrimary),
+              ),
+              const SizedBox(height: 12),
+              CheckboxListTile(
+                contentPadding: EdgeInsets.zero,
+                controlAffinity: ListTileControlAffinity.leading,
+                activeColor: c.signalDestructive,
+                value: removeGeminiKey,
+                onChanged: (v) =>
+                    setModalState(() => removeGeminiKey = v ?? false),
+                title: Text(
+                  'Também remover minha chave da API Gemini deste aparelho',
+                  style: GymText.caption1(c).copyWith(color: c.textPrimary),
+                ),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, false),
+              child: Text(
+                'Cancelar',
+                style: TextStyle(
+                  color: c.textSecondary,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
+            ElevatedButton(
+              onPressed: () => Navigator.pop(dialogContext, true),
+              style: GymButtons.destructive(c),
+              child: const Text('Continuar'),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    if (step1Ok != true || !mounted) return;
+
+    // Etapa 2: Confirmação final + senha (se conta por e-mail/senha)
+    final bool usesPassword = AccountService.currentUserUsesPassword();
+    String confirmWord = '';
+    String password = '';
+    bool obscurePass = true;
+
+    final bool? step2Ok = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (ctx, setModalState) {
+          final bool wordValid = confirmWord.trim().toUpperCase() == 'EXCLUIR';
+          final bool passValid = !usesPassword || password.length >= 6;
+          final bool canSubmit = wordValid && passValid;
+
+          return AlertDialog(
+            backgroundColor: c.surfacePrimary,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(24),
+              side: BorderSide(color: c.signalDestructive.withOpacity(0.55)),
+            ),
+            title: Text('Confirmar exclusão', style: GymText.title3(c)),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    usesPassword
+                        ? 'Digite EXCLUIR e informe sua senha atual para reautenticar e apagar a conta.'
+                        : 'Digite EXCLUIR abaixo. Em seguida, o login do Google será solicitado para confirmar sua identidade.',
+                    style: GymText.subhead(c),
+                  ),
+                  const SizedBox(height: 14),
+                  TextField(
+                    textCapitalization: TextCapitalization.characters,
+                    onChanged: (v) => setModalState(() => confirmWord = v),
+                    style: GymText.callout(c),
+                    decoration: InputDecoration(
+                      labelText: 'Digite EXCLUIR',
+                      labelStyle: GymText.footnote(c),
+                      filled: true,
+                      fillColor: c.bgCanvas,
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(14),
+                        borderSide: BorderSide(color: c.borderSubtle),
+                      ),
+                    ),
+                  ),
+                  if (usesPassword) ...[
+                    const SizedBox(height: 12),
+                    TextField(
+                      obscureText: obscurePass,
+                      onChanged: (v) => setModalState(() => password = v),
+                      style: GymText.callout(c),
+                      decoration: InputDecoration(
+                        labelText: 'Senha atual',
+                        labelStyle: GymText.footnote(c),
+                        filled: true,
+                        fillColor: c.bgCanvas,
+                        suffixIcon: IconButton(
+                          icon: Icon(
+                            obscurePass ? LucideIcons.eye : LucideIcons.eyeOff,
+                            color: c.textSecondary,
+                            size: 18,
+                          ),
+                          onPressed: () =>
+                              setModalState(() => obscurePass = !obscurePass),
+                        ),
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(14),
+                          borderSide: BorderSide(color: c.borderSubtle),
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dialogContext, false),
+                child: Text(
+                  'Voltar',
+                  style: TextStyle(
+                    color: c.textSecondary,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+              ElevatedButton(
+                onPressed:
+                    canSubmit ? () => Navigator.pop(dialogContext, true) : null,
+                style: GymButtons.destructive(c),
+                child: const Text('Excluir definitivamente'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+
+    if (step2Ok != true || !mounted) return;
+
+    setState(() => _isDeletingAccount = true);
+    try {
+      final deleted = await AccountService.deleteAccount(
+        password: usesPassword ? password : null,
+        clearGeminiApiKey: removeGeminiKey,
+      );
+
+      if (!mounted) return;
+      if (deleted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: const Text('Conta e dados excluídos com sucesso.'),
+            backgroundColor: c.signalSuccess,
+          ),
+        );
+      }
+    } on FirebaseAuthException catch (e) {
+      if (!mounted) return;
+      String msg = 'Não foi possível excluir a conta.';
+      if (e.code == 'wrong-password' || e.code == 'invalid-credential') {
+        msg = 'Senha incorreta. Nenhum dado foi apagado.';
+      } else if (e.code == 'requires-recent-login') {
+        msg = 'Faça login novamente e tente excluir a conta em seguida.';
+      } else if (e.code == 'network-request-failed') {
+        msg = 'Sem conexão com a internet para concluir a exclusão.';
+      } else if ((e.message ?? '').isNotEmpty) {
+        msg = e.message!;
+      }
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(msg), backgroundColor: c.signalDestructive),
+      );
+    } on PlatformException catch (e) {
+      if (!mounted) return;
+      if (e.code != 'sign_in_canceled' && e.code != 'canceled') {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              e.message ?? 'Erro ao validar identidade com o Google.',
+            ),
+            backgroundColor: c.signalDestructive,
+          ),
+        );
+      }
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(e.toString().replaceAll('Exception: ', '')),
+          backgroundColor: c.signalDestructive,
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => _isDeletingAccount = false);
     }
   }
 
@@ -1831,6 +2076,38 @@ class _ProfileViewState extends State<ProfileView> {
                             ),
                           ),
                         ],
+                      ),
+
+                      const SizedBox(height: 10),
+                      Center(
+                        child: TextButton.icon(
+                          onPressed:
+                              _isDeletingAccount ? null : _confirmDeleteAccount,
+                          icon: _isDeletingAccount
+                              ? SizedBox(
+                                  width: 14,
+                                  height: 14,
+                                  child: CircularProgressIndicator(
+                                    color: c.signalDestructive,
+                                    strokeWidth: 2,
+                                  ),
+                                )
+                              : Icon(
+                                  LucideIcons.trash2,
+                                  size: 15,
+                                  color: c.signalDestructive.withOpacity(0.85),
+                                ),
+                          label: Text(
+                            _isDeletingAccount
+                                ? 'Excluindo conta...'
+                                : 'Excluir conta permanentemente',
+                            style: TextStyle(
+                              color: c.signalDestructive.withOpacity(0.85),
+                              fontSize: 13,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
                       ),
                     ],
                   ),
