@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'theme/gym_theme.dart';
 import 'services/update_service.dart';
+import 'services/rest_notification_service.dart';
 
 import 'views/home_view.dart';
 import 'views/workouts_view.dart';
@@ -19,6 +20,7 @@ import 'firebase_options.dart';
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await AppUpdateService.getCurrentVersion();
+  await RestNotificationService.initialize();
   await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
   await Firebase.initializeApp(
     options: DefaultFirebaseOptions.currentPlatform,

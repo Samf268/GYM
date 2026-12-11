@@ -1,6 +1,8 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gym_tracker/data/exercise_catalog.dart';
 import 'package:gym_tracker/models/workout.dart';
+import 'package:gym_tracker/services/exercise_notes_service.dart';
+import 'package:gym_tracker/services/live_pr_service.dart';
 import 'package:gym_tracker/services/account_service.dart';
 import 'package:gym_tracker/widgets/training_tools_sheet.dart';
 import 'package:gym_tracker/services/workout_analytics_service.dart';
@@ -281,6 +283,85 @@ void main() {
       );
       expect(cleared, isNot(contains('workout_history_uid2')));
       expect(cleared, isNot(contains('theme_mode')));
+    });
+  });
+
+  group('ExerciseNotesService & LivePrTracker', () {
+    test('normaliza chaves de exercício ignorando espaços extras e caixa', () {
+      expect(
+        ExerciseNotesService.normalizeKey('  Supino   Inclinado  '),
+        'supino inclinado',
+      );
+    });
+
+    test('detecta PR de carga e 1RM sem disparar falso positivo em exercício novo', () {
+      final history = [
+        WorkoutSession(
+          id: 'h1',
+          name: 'Peito',
+          dateUtc: DateTime.utc(2026, 12, 1, 20, 0),
+          updatedAtUtc: DateTime.utc(2026, 12, 1, 20, 0),
+          userUid: 'u1',
+          calories: 250,
+          durationMinutes: 45,
+          exercises: [
+            ExerciseLog(
+              name: 'Supino Inclinado',
+              sets: [SetLog(isCompleted: true, weight: 50, reps: 10)],
+            ),
+          ],
+        ),
+      ];
+
+      final tracker = LivePrTracker.fromHistory(history);
+
+      // Exercício inédito não dispara falso PR
+      expect(
+        tracker.checkAndRecordSet(
+          exerciseName: 'Crucifixo Máquina',
+          weight: 40,
+          reps: 12,
+        ),
+        isNull,
+      );
+
+      // Série igual ao recorde não dispara PR
+      expect(
+        tracker.checkAndRecordSet(
+          exerciseName: 'Supino Inclinado',
+          weight: 50,
+          reps: 10,
+        ),
+        isNull,
+      );
+
+      // Bate carga e 1RM
+      final hit1 = tracker.checkAndRecordSet(
+        exerciseName: 'Supino Inclinado',
+        weight: 52.5,
+        reps: 10,
+      );
+      expect(hit1, isNotNull);
+      expect(hit1!.type, LivePrType.both);
+
+      // Repetir a mesma série logo em seguida não repete alerta
+      expect(
+        tracker.checkAndRecordSet(
+          exerciseName: 'Supino Inclinado',
+          weight: 52.5,
+          reps: 10,
+        ),
+        isNull,
+      );
+
+      // Carga maior com menos reps bate só carga
+      final hit2 = tracker.checkAndRecordSet(
+        exerciseName: 'Supino Inclinado',
+        weight: 55,
+        reps: 5,
+      );
+      expect(hit2, isNotNull);
+      expect(hit2!.type, LivePrType.maxWeight);
     });
   });
 }

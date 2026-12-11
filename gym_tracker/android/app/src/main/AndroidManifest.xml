@@ -2,6 +2,7 @@
     
     <!-- Permissão de Vibração -->
     <uses-permission android:name="android.permission.VIBRATE"/>
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
 
     <!-- Permissões do Google Health Connect -->
     <uses-permission android:name="android.permission.ACTIVITY_RECOGNITION"/>

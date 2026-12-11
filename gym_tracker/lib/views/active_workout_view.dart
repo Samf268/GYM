@@ -15,6 +15,10 @@ import '../services/health_service.dart';
 import '../services/workout_history_service.dart';
 import '../models/workout.dart';
 import '../theme/gym_theme.dart';
+import '../widgets/exercise_quick_history_sheet.dart';
+import '../services/rest_notification_service.dart';
+import '../services/live_pr_service.dart';
+import '../services/exercise_notes_service.dart';
 import '../widgets/training_tools_sheet.dart';
 import '../data/exercise_catalog.dart';
 import '../widgets/animated_gym_icon.dart';
@@ -78,7 +82,8 @@ class ActiveWorkoutView extends StatefulWidget {
   State<ActiveWorkoutView> createState() => _ActiveWorkoutViewState();
 }
 
-class _ActiveWorkoutViewState extends State<ActiveWorkoutView> {
+class _ActiveWorkoutViewState extends State<ActiveWorkoutView>
+    with WidgetsBindingObserver {
   bool _isLoading = true;
   bool _isSaving = false;
   List<ActiveExercise> _activeExercises = [];
@@ -95,6 +100,12 @@ class _ActiveWorkoutViewState extends State<ActiveWorkoutView> {
   final ValueNotifier<int> _restTime = ValueNotifier<int>(0);
   final ValueNotifier<bool> _isResting = ValueNotifier<bool>(false);
   DateTime? _restTargetTime;
+  String? _restingExerciseName;
+
+  List<WorkoutSession> _cachedHistory = [];
+  LivePrTracker? _livePrTracker;
+  NotesMap _exerciseNotes = {};
+  final Set<String> _prExercisesInSession = {};
 
   String get _formattedHeaderTitle {
     final raw = _sessionTitle.trim();
@@ -134,15 +145,19 @@ class _ActiveWorkoutViewState extends State<ActiveWorkoutView> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _workoutStartTime = DateTime.now();
     _sessionTitle = widget.day;
     _initializeWorkout();
+    _loadAnalyticsAndNotes();
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _workoutTimer?.cancel();
     _restTimer?.cancel();
+    unawaited(RestNotificationService.cancelRestNotification());
     _elapsedSeconds.dispose();
     _isWorkoutPaused.dispose();
     _restTime.dispose();
@@ -1449,90 +1464,248 @@ class _ActiveWorkoutViewState extends State<ActiveWorkoutView> {
     );
   }
 
-  void _startRestTimer(int seconds) {
-    _restTimer?.cancel();
 
-    _isResting.value = true;
-    _restTime.value = seconds;
-    _restTargetTime = DateTime.now().add(Duration(seconds: seconds));
-
-    _restTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
-      final now = DateTime.now();
-      if (_restTargetTime != null && now.isBefore(_restTargetTime!)) {
-        _restTime.value = _restTargetTime!.difference(now).inSeconds;
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed &&
+        _isResting.value &&
+        _restTargetTime != null) {
+      final remaining =
+          RestNotificationService.remainingSecondsFrom(_restTargetTime);
+      if (remaining > 0) {
+        _restTime.value = remaining;
       } else {
-        timer.cancel();
-        _isResting.value = false;
+        _completeRestTimer(fromBackgroundResume: true);
+      }
+    }
+  }
 
-        Vibration.hasVibrator().then((hasVibrator) {
-          if (hasVibrator == true) {
-            Vibration.vibrate(pattern: [0, 800, 350, 800]);
+  Future<void> _loadAnalyticsAndNotes() async {
+    try {
+      final history = await WorkoutHistoryService.loadLocalHistory();
+      final notes = await ExerciseNotesService.loadAllNotes();
+      if (!mounted) return;
+      setState(() {
+        _cachedHistory = history;
+        _livePrTracker = LivePrTracker.fromHistory(history);
+        _exerciseNotes = notes;
+      });
+
+      final syncedNotes = await ExerciseNotesService.syncNotesFromCloud();
+      if (mounted) {
+        setState(() => _exerciseNotes = syncedNotes);
+      }
+    } catch (e) {
+      debugPrint('Aviso ao carregar notas/PRs no treino ativo: $e');
+    }
+  }
+
+  String _noteFor(String exerciseName) {
+    return _exerciseNotes[ExerciseNotesService.normalizeKey(exerciseName)] ?? '';
+  }
+
+  bool _hasPrInSession(String exerciseName) {
+    return _prExercisesInSession
+        .contains(ExerciseNotesService.normalizeKey(exerciseName));
+  }
+
+  Future<void> _openExerciseQuickHistory(String exerciseName) async {
+    HapticFeedback.selectionClick();
+    final key = ExerciseNotesService.normalizeKey(exerciseName);
+    await ExerciseQuickHistorySheet.show(
+      context,
+      exerciseName: exerciseName,
+      history: _cachedHistory,
+      initialNote: _noteFor(exerciseName),
+      onSaveNote: (note) async {
+        await ExerciseNotesService.saveNote(exerciseName, note);
+        if (!mounted) return;
+        setState(() {
+          if (note.trim().isEmpty) {
+            _exerciseNotes.remove(key);
+          } else {
+            _exerciseNotes[key] = note.trim();
           }
         });
+      },
+    );
+  }
 
-        FlutterRingtonePlayer().play(
-          android: AndroidSounds.notification,
-          ios: IosSounds.glass,
-          asAlarm: true,
-          volume: 1.0,
-        );
+  void _checkLivePr(String exerciseName, SetLog setItem) {
+    final hit = _livePrTracker?.checkAndRecordSet(
+      exerciseName: exerciseName,
+      weight: setItem.weight,
+      reps: setItem.reps,
+    );
+    if (hit == null || !mounted) return;
 
-        if (mounted) {
-          final c = context.gym;
-          showDialog(
-            context: context,
-            barrierDismissible: false,
-            builder: (_) => AlertDialog(
-              backgroundColor: c.surfacePrimary,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(24),
-                side: BorderSide(color: c.signalSuccess.withOpacity(0.5)),
-              ),
-              title: Center(
-                child: Container(
-                  width: 56,
-                  height: 56,
-                  decoration: BoxDecoration(
-                    color: c.signalSuccess.withOpacity(0.16),
-                    shape: BoxShape.circle,
-                  ),
-                  child: Icon(LucideIcons.bellRing,
-                      color: c.signalSuccess, size: 28),
-                ),
-              ),
-              content: Column(
+    final key = ExerciseNotesService.normalizeKey(exerciseName);
+    setState(() => _prExercisesInSession.add(key));
+    HapticFeedback.heavyImpact();
+
+    final c = context.gym;
+    ScaffoldMessenger.of(context).clearSnackBars();
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        duration: const Duration(seconds: 4),
+        backgroundColor: c.signalSuccess,
+        content: Row(
+          children: [
+            const Icon(Icons.emoji_events_rounded,
+                color: Colors.white, size: 22),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
                 mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    'Descanso concluído',
-                    textAlign: TextAlign.center,
-                    style: GymText.title2(c),
+                    hit.headline,
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontWeight: FontWeight.w800,
+                      fontSize: 13,
+                    ),
                   ),
-                  const SizedBox(height: 6),
                   Text(
-                    'Hora de partir para a próxima série.',
-                    textAlign: TextAlign.center,
-                    style: GymText.subhead(c),
+                    hit.detail,
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 12,
+                    ),
                   ),
                 ],
               ),
-              actionsPadding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
-              actions: [
-                SizedBox(
-                  width: double.infinity,
-                  child: ElevatedButton(
-                    onPressed: () {
-                      FlutterRingtonePlayer().stop();
-                      Navigator.pop(context);
-                    },
-                    style: GymButtons.filled(c),
-                    child: const Text('Próxima série'),
-                  ),
-                ),
-              ],
             ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _completeRestTimer({bool fromBackgroundResume = false}) {
+    _restTimer?.cancel();
+    _isResting.value = false;
+    _restTargetTime = null;
+    _restingExerciseName = null;
+    unawaited(RestNotificationService.cancelRestNotification());
+    _restTime.value = 0;
+    _restTargetTime = null;
+    _restingExerciseName = null;
+    unawaited(RestNotificationService.cancelRestNotification());
+
+    if (fromBackgroundResume) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: const Text('Descanso concluído! Hora da próxima série.'),
+            backgroundColor: context.gym.signalSuccess,
+            duration: const Duration(seconds: 3),
+          ),
+        );
+      }
+      return;
+    }
+
+    Vibration.hasVibrator().then((hasVibrator) {
+      if (hasVibrator == true) {
+        Vibration.vibrate(pattern: [0, 800, 350, 800]);
+      }
+    });
+
+    FlutterRingtonePlayer().play(
+      android: AndroidSounds.notification,
+      ios: IosSounds.glass,
+      asAlarm: true,
+      volume: 1.0,
+    );
+
+    if (mounted) {
+      final c = context.gym;
+      showDialog(
+        context: context,
+        barrierDismissible: false,
+        builder: (_) => AlertDialog(
+          backgroundColor: c.surfacePrimary,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(24),
+            side: BorderSide(color: c.signalSuccess.withOpacity(0.5)),
+          ),
+          title: Center(
+            child: Container(
+              width: 56,
+              height: 56,
+              decoration: BoxDecoration(
+                color: c.signalSuccess.withOpacity(0.16),
+                shape: BoxShape.circle,
+              ),
+              child: Icon(LucideIcons.bellRing,
+                  color: c.signalSuccess, size: 28),
+            ),
+          ),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                'Descanso concluído',
+                textAlign: TextAlign.center,
+                style: GymText.title2(c),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                'Hora de partir para a próxima série.',
+                textAlign: TextAlign.center,
+                style: GymText.subhead(c),
+              ),
+            ],
+          ),
+          actionsPadding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+          actions: [
+            SizedBox(
+              width: double.infinity,
+              child: ElevatedButton(
+                onPressed: () {
+                  FlutterRingtonePlayer().stop();
+                  Navigator.pop(context);
+                },
+                style: GymButtons.filled(c),
+                child: const Text('Próxima série'),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+  }
+
+  void _startRestTimer(int seconds, {String? exerciseName}) {
+    _restTimer?.cancel();
+
+    final int safeSeconds = seconds > 0 ? seconds : 60;
+    _isResting.value = true;
+    _restTime.value = safeSeconds;
+    _restingExerciseName = exerciseName;
+    _restTargetTime = DateTime.now().toUtc().add(Duration(seconds: safeSeconds));
+
+    unawaited(
+      RestNotificationService.requestPermissionIfNeeded().then((_) {
+        if (_isResting.value && _restTargetTime != null) {
+          return RestNotificationService.scheduleRestFinished(
+            endTimeUtc: _restTargetTime!,
+            exerciseName: _restingExerciseName,
           );
         }
+        return Future<void>.value();
+      }),
+    );
+
+    _restTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
+      final remaining =
+          RestNotificationService.remainingSecondsFrom(_restTargetTime);
+      if (remaining > 0) {
+        _restTime.value = remaining;
+      } else {
+        _completeRestTimer(fromBackgroundResume: false);
       }
     });
   }
@@ -1541,7 +1714,19 @@ class _ActiveWorkoutViewState extends State<ActiveWorkoutView> {
     HapticFeedback.selectionClick();
     if (_restTargetTime != null && _isResting.value) {
       _restTargetTime = _restTargetTime!.add(Duration(seconds: extraSeconds));
-      _restTime.value = _restTargetTime!.difference(DateTime.now()).inSeconds;
+      final remaining =
+          RestNotificationService.remainingSecondsFrom(_restTargetTime);
+      _restTime.value = remaining;
+      if (remaining > 0) {
+        unawaited(
+          RestNotificationService.scheduleRestFinished(
+            endTimeUtc: _restTargetTime!,
+            exerciseName: _restingExerciseName,
+          ),
+        );
+      } else {
+        _completeRestTimer(fromBackgroundResume: false);
+      }
     }
   }
 
@@ -1995,6 +2180,9 @@ class _ActiveWorkoutViewState extends State<ActiveWorkoutView> {
                                         HapticFeedback.selectionClick();
                                         _restTimer?.cancel();
                                         _isResting.value = false;
+    _restTargetTime = null;
+    _restingExerciseName = null;
+    unawaited(RestNotificationService.cancelRestNotification());
                                       },
                                       style: TextButton.styleFrom(
                                         backgroundColor:
@@ -2104,7 +2292,9 @@ class _ActiveWorkoutViewState extends State<ActiveWorkoutView> {
                                         borderRadius: BorderRadius.circular(14),
                                       ),
                                       onSelected: (value) {
-                                        if (value == 'swap') {
+                                        if (value == 'history') {
+                                          _openExerciseQuickHistory(ex.name);
+                                        } else if (value == 'swap') {
                                           _showSwapExerciseModal(index);
                                         } else if (value == 'media') {
                                           setState(() =>
@@ -2115,6 +2305,20 @@ class _ActiveWorkoutViewState extends State<ActiveWorkoutView> {
                                         }
                                       },
                                       itemBuilder: (_) => [
+                                        PopupMenuItem(
+                                          value: 'history',
+                                          child: Row(
+                                            children: [
+                                              Icon(Icons.history_rounded,
+                                                  color: c.accent,
+                                                  size: 18),
+                                              const SizedBox(width: 10),
+                                              Text('Histórico e anotação',
+                                                  style: TextStyle(
+                                                      color: c.textPrimary)),
+                                            ],
+                                          ),
+                                        ),
                                         PopupMenuItem(
                                           value: 'swap',
                                           child: Row(
@@ -2170,6 +2374,99 @@ class _ActiveWorkoutViewState extends State<ActiveWorkoutView> {
                                     ),
                                   ],
                                 ),
+
+                                if (_noteFor(ex.name).isNotEmpty ||
+                                    _hasPrInSession(ex.name)) ...[
+                                  const SizedBox(height: 8),
+                                  Wrap(
+                                    spacing: 8,
+                                    runSpacing: 6,
+                                    children: [
+                                      if (_hasPrInSession(ex.name))
+                                        Container(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 10,
+                                            vertical: 5,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: c.signalSuccess
+                                                .withOpacity(0.16),
+                                            borderRadius:
+                                                BorderRadius.circular(10),
+                                            border: Border.all(
+                                              color: c.signalSuccess
+                                                  .withOpacity(0.5),
+                                            ),
+                                          ),
+                                          child: Row(
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
+                                              Icon(
+                                                Icons.emoji_events_rounded,
+                                                size: 14,
+                                                color: c.signalSuccess,
+                                              ),
+                                              const SizedBox(width: 5),
+                                              Text(
+                                                'Novo PR hoje',
+                                                style: TextStyle(
+                                                  color: c.signalSuccess,
+                                                  fontSize: 12,
+                                                  fontWeight: FontWeight.w800,
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                      if (_noteFor(ex.name).isNotEmpty)
+                                        InkWell(
+                                          borderRadius:
+                                              BorderRadius.circular(10),
+                                          onTap: () =>
+                                              _openExerciseQuickHistory(ex.name),
+                                          child: Container(
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 10,
+                                              vertical: 5,
+                                            ),
+                                            decoration: BoxDecoration(
+                                              color: c.bgCanvas,
+                                              borderRadius:
+                                                  BorderRadius.circular(10),
+                                              border: Border.all(
+                                                color: c.borderSubtle,
+                                              ),
+                                            ),
+                                            child: Row(
+                                              mainAxisSize: MainAxisSize.min,
+                                              children: [
+                                                Icon(
+                                                  Icons.sticky_note_2_outlined,
+                                                  size: 14,
+                                                  color: c.accent,
+                                                ),
+                                                const SizedBox(width: 6),
+                                                Flexible(
+                                                  child: Text(
+                                                    _noteFor(ex.name),
+                                                    maxLines: 2,
+                                                    overflow:
+                                                        TextOverflow.ellipsis,
+                                                    style: TextStyle(
+                                                      color: c.textSecondary,
+                                                      fontSize: 12,
+                                                      fontWeight:
+                                                          FontWeight.w600,
+                                                    ),
+                                                  ),
+                                                ),
+                                              ],
+                                            ),
+                                          ),
+                                        ),
+                                    ],
+                                  ),
+                                ],
 
                                 if (ex.showMedia) ...[
                                   const SizedBox(height: 10),
@@ -2255,7 +2552,11 @@ class _ActiveWorkoutViewState extends State<ActiveWorkoutView> {
                                               if (setItem.isCompleted) {
                                                 FocusScope.of(context)
                                                     .unfocus();
-                                                _startRestTimer(ex.restSeconds);
+                                                _checkLivePr(ex.name, setItem);
+                                                _startRestTimer(
+                                                  ex.restSeconds,
+                                                  exerciseName: ex.name,
+                                                );
                                               }
                                             },
                                             child: SizedBox(

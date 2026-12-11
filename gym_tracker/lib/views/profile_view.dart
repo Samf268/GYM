@@ -13,6 +13,7 @@ import '../services/ai_coach_service.dart';
 import '../services/encrypted_photo_service.dart';
 import '../services/update_service.dart';
 import '../services/health_service.dart';
+import '../widgets/health_connect_settings_card.dart';
 import '../services/gemini_client.dart';
 import '../services/google_auth_service.dart';
 import '../services/account_service.dart';
@@ -92,8 +93,18 @@ class _ProfileViewState extends State<ProfileView> {
 
   static const List<ChangelogEntry> _changelog = [
     {
-      'version': 'v1.4.5',
+      'version': 'v1.4.6',
       'tag': 'Atual',
+      'items': [
+        'Timer de descanso confiável em segundo plano com timestamp UTC e notificação local no Android.',
+        'Alertas de PR em tempo real (carga e 1RM) com badge direto no card do exercício.',
+        'Anotações persistentes e histórico rápido por exercício dentro do treino ativo.',
+        'APK release otimizado com R8/ProGuard + widget smoke tests automatizados no CI.',
+      ],
+    },
+    {
+      'version': 'v1.4.5',
+      'tag': 'Segurança & LGPD',
       'items': [
         'Regras de segurança do Firestore versionadas (firestore.rules) com isolamento estrito por conta.',
         'Exclusão permanente de conta (LGPD) com reautenticação, limpeza no Firestore, fotos cifradas e chaves locais.',
@@ -1198,129 +1209,36 @@ class _ProfileViewState extends State<ProfileView> {
   }
 
   Widget _buildHealthConnectCard(GymColors c) {
-    return GymSurfaceCard(
-      padding: const EdgeInsets.all(16),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          SwitchListTile.adaptive(
-            contentPadding: EdgeInsets.zero,
-            activeColor: c.accent,
-            title: Text(
-              'Enviar treinos ao Health Connect',
-              style: GymText.callout(c).copyWith(fontWeight: FontWeight.w600),
+    return HealthConnectSettingsCard(
+      syncWorkouts: _healthSyncWorkouts,
+      writeEstimatedCalories: _healthWriteCalories,
+      stepsSource: _healthStepsSource,
+      onSyncWorkoutsChanged: (val) async {
+        await HealthService.setWorkoutSyncEnabled(val);
+        if (mounted) setState(() => _healthSyncWorkouts = val);
+      },
+      onWriteCaloriesChanged: (val) async {
+        await HealthService.setEstimatedCaloriesEnabled(val);
+        if (mounted) setState(() => _healthWriteCalories = val);
+      },
+      onStepsSourceChanged: (val) async {
+        await HealthService.setPreferredStepsSource(val);
+        if (mounted) setState(() => _healthStepsSource = val);
+      },
+      onVerifyPermissions: () async {
+        final ok = await HealthService.requestPermissions();
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              ok
+                  ? 'Permissões do Health Connect verificadas.'
+                  : 'Health Connect não autorizado neste dispositivo.',
             ),
-            subtitle: Text(
-              'Grava a sessão de musculação ao concluir um treino.',
-              style: GymText.caption1(c),
-            ),
-            value: _healthSyncWorkouts,
-            onChanged: (val) async {
-              HapticFeedback.selectionClick();
-              await HealthService.setWorkoutSyncEnabled(val);
-              if (mounted) setState(() => _healthSyncWorkouts = val);
-            },
+            backgroundColor: ok ? c.signalSuccess : c.signalEnergy,
           ),
-          Divider(color: c.borderSubtle, height: 16),
-          SwitchListTile.adaptive(
-            contentPadding: EdgeInsets.zero,
-            activeColor: c.accent,
-            title: Text(
-              'Incluir calorias estimadas por IA',
-              style: GymText.callout(c).copyWith(fontWeight: FontWeight.w600),
-            ),
-            subtitle: Text(
-              'Opcional: mantém desativado para não misturar estimativas com medições reais.',
-              style: GymText.caption1(c),
-            ),
-            value: _healthWriteCalories,
-            onChanged: _healthSyncWorkouts
-                ? (val) async {
-                    HapticFeedback.selectionClick();
-                    await HealthService.setEstimatedCaloriesEnabled(val);
-                    if (mounted) setState(() => _healthWriteCalories = val);
-                  }
-                : null,
-          ),
-          Divider(color: c.borderSubtle, height: 16),
-          const SizedBox(height: 4),
-          Text(
-            'Fonte preferida de passos',
-            style: GymText.caption1(c).copyWith(fontWeight: FontWeight.w600),
-          ),
-          const SizedBox(height: 8),
-          DropdownButtonFormField<String>(
-            value: _healthStepsSource,
-            dropdownColor: c.surfaceElevated,
-            style: GymText.callout(c),
-            decoration: InputDecoration(
-              filled: true,
-              fillColor: c.bgCanvas,
-              contentPadding:
-                  const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-              border: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(14),
-                borderSide: BorderSide(color: c.borderSubtle),
-              ),
-              enabledBorder: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(14),
-                borderSide: BorderSide(color: c.borderSubtle),
-              ),
-              focusedBorder: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(14),
-                borderSide: BorderSide(color: c.accent, width: 1.5),
-              ),
-            ),
-            items: HealthService.stepsSourceLabels.entries
-                .map(
-                  (e) => DropdownMenuItem<String>(
-                    value: e.key,
-                    child: Text(e.value),
-                  ),
-                )
-                .toList(),
-            onChanged: (val) async {
-              if (val == null) return;
-              HapticFeedback.selectionClick();
-              await HealthService.setPreferredStepsSource(val);
-              if (mounted) setState(() => _healthStepsSource = val);
-            },
-          ),
-          const SizedBox(height: 12),
-          SizedBox(
-            width: double.infinity,
-            child: OutlinedButton.icon(
-              onPressed: () async {
-                HapticFeedback.selectionClick();
-                final ok = await HealthService.requestPermissions();
-                if (!mounted) return;
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(
-                    content: Text(
-                      ok
-                          ? 'Permissões do Health Connect verificadas.'
-                          : 'Health Connect não autorizado neste dispositivo.',
-                    ),
-                    backgroundColor: ok ? c.signalSuccess : c.signalEnergy,
-                  ),
-                );
-              },
-              icon: Icon(LucideIcons.heartPulse, size: 18, color: c.accent),
-              label: Text(
-                'Verificar permissões do Health Connect',
-                style: TextStyle(color: c.accent, fontWeight: FontWeight.w600),
-              ),
-              style: OutlinedButton.styleFrom(
-                side: BorderSide(color: c.borderSubtle),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(14),
-                ),
-                padding: const EdgeInsets.symmetric(vertical: 12),
-              ),
-            ),
-          ),
-        ],
-      ),
+        );
+      },
     );
   }
 
