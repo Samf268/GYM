@@ -7,8 +7,23 @@ import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../models/workout.dart';
 
+typedef SessionList = List<WorkoutSession>;
+typedef SetLogList = List<SetLog>;
+typedef FirestoreDocMap = Map<String, dynamic>;
+
+class WorkoutMergeResult {
+  final SessionList mergedSessions;
+  final SessionList pendingUploads;
+
+  const WorkoutMergeResult({
+    required this.mergedSessions,
+    required this.pendingUploads,
+  });
+}
+
 class WorkoutHistoryService {
   static final Random _secureRandom = Random.secure();
+  static const int _cloudSyncLimit = 200;
 
   static String get _currentUid =>
       FirebaseAuth.instance.currentUser?.uid ?? 'default';
@@ -29,7 +44,7 @@ class WorkoutHistoryService {
   }
 
   /// Lê imediatamente o histórico local como fonte primária
-  static Future<List<WorkoutSession>> loadLocalHistory({String? uid}) async {
+  static Future<SessionList> loadLocalHistory({String? uid}) async {
     final resolvedUid = uid ?? _currentUid;
     final prefs = await SharedPreferences.getInstance();
     final raw = prefs.getString(_historyKey(resolvedUid));
@@ -39,7 +54,7 @@ class WorkoutHistoryService {
       final decoded = jsonDecode(raw);
       if (decoded is! List) return [];
 
-      final List<WorkoutSession> sessions = [];
+      final SessionList sessions = [];
       for (final item in decoded) {
         if (item is Map) {
           sessions.add(WorkoutSession.fromMap(item));
@@ -54,10 +69,10 @@ class WorkoutHistoryService {
   }
 
   static Future<void> _saveLocalHistory(
-    List<WorkoutSession> sessions, {
+    SessionList sessions, {
     required String uid,
   }) async {
-    final sorted = List<WorkoutSession>.from(sessions)
+    final sorted = SessionList.from(sessions)
       ..sort((a, b) => b.dateUtc.compareTo(a.dateUtc));
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(
@@ -76,6 +91,62 @@ class WorkoutHistoryService {
     await prefs.setStringList(_deletedKey(uid), ids.toList());
   }
 
+  /// Motor puro de merge bidirecional por UUID + updatedAtUtc + tombstones + deduplicação de legado
+  static WorkoutMergeResult mergeHistories({
+    required SessionList localSessions,
+    required SessionList cloudSessions,
+    required Set<String> deletedIds,
+    String Function()? idGenerator,
+  }) {
+    final genId = idGenerator ?? generateUuidV4;
+    final Map<String, WorkoutSession> mergedById = {};
+    final Map<String, String> legacyKeyToId = {};
+
+    // 1. Indexa registros da nuvem (ignorando itens aguardando exclusão offline)
+    for (final cloud in cloudSessions) {
+      if (deletedIds.contains(cloud.id)) continue;
+      mergedById[cloud.id] = cloud;
+      legacyKeyToId[cloud.legacyDedupeKey] = cloud.id;
+    }
+
+    final SessionList pendingUploads = [];
+
+    // 2. Mescla registros locais sem perder nenhum treino offline
+    for (final local in localSessions) {
+      if (deletedIds.contains(local.id)) continue;
+
+      String targetId = local.id;
+      if (local.isLegacyLocalId &&
+          legacyKeyToId.containsKey(local.legacyDedupeKey)) {
+        targetId = legacyKeyToId[local.legacyDedupeKey]!;
+      }
+
+      final existing = mergedById[targetId];
+      if (existing == null) {
+        // Existe só localmente (ex.: feito offline): mantém e envia para a nuvem
+        final normalized = local.isLegacyLocalId
+            ? local.copyWith(id: genId(), isSynced: false)
+            : local;
+        mergedById[normalized.id] = normalized;
+        pendingUploads.add(normalized);
+      } else if (!local.isSynced &&
+          local.updatedAtUtc.isAfter(existing.updatedAtUtc)) {
+        // Edição local não sincronizada e mais recente que o servidor: vence e sobe
+        final updated = local.copyWith(id: existing.id, isSynced: false);
+        mergedById[existing.id] = updated;
+        pendingUploads.add(updated);
+      }
+    }
+
+    final mergedList = mergedById.values.toList()
+      ..sort((a, b) => b.dateUtc.compareTo(a.dateUtc));
+
+    return WorkoutMergeResult(
+      mergedSessions: mergedList,
+      pendingUploads: pendingUploads,
+    );
+  }
+
   /// Salva o treino localmente na hora (nunca trava offline) e dispara sync assíncrono
   static Future<void> saveCompletedWorkout(WorkoutSession session) async {
     final uid = session.userUid;
@@ -91,7 +162,6 @@ class WorkoutHistoryService {
 
     await _saveLocalHistory(local, uid: uid);
 
-    // Envio em segundo plano: se estiver offline ou sem resposta, não trava a tela
     if (FirebaseAuth.instance.currentUser != null) {
       unawaited(_pushSessionToCloud(pending));
     }
@@ -99,10 +169,13 @@ class WorkoutHistoryService {
 
   static Future<void> _pushSessionToCloud(WorkoutSession session) async {
     try {
+      final payload = FirestoreDocMap.from(session.toFirestoreMap())
+        ..['serverUpdatedAt'] = FieldValue.serverTimestamp();
+
       await FirebaseFirestore.instance
           .collection('workout_history')
           .doc(session.id)
-          .set(session.toFirestoreMap(), SetOptions(merge: true))
+          .set(payload, SetOptions(merge: true))
           .timeout(const Duration(seconds: 8));
 
       // Marca como sincronizado localmente após confirmação do servidor
@@ -119,8 +192,44 @@ class WorkoutHistoryService {
     }
   }
 
-  /// Faz merge bidirecional por `id` + `updatedAtUtc` sem jamais sobrescrever treinos offline
-  static Future<List<WorkoutSession>> syncAndLoadHistory({String? uid}) async {
+  static Future<SessionList> _fetchCloudSessions(String resolvedUid) async {
+    final col = FirebaseFirestore.instance.collection('workout_history');
+    QuerySnapshot<FirestoreDocMap> snapshot;
+
+    try {
+      snapshot = await col
+          .where('userUid', isEqualTo: resolvedUid)
+          .orderBy('dateIso', descending: true)
+          .limit(_cloudSyncLimit)
+          .get()
+          .timeout(const Duration(seconds: 8));
+    } on FirebaseException catch (e) {
+      if (e.code != 'failed-precondition') rethrow;
+      // Fallback caso o índice composto (userUid + dateIso) ainda não tenha sido publicado
+      snapshot = await col
+          .where('userUid', isEqualTo: resolvedUid)
+          .limit(_cloudSyncLimit)
+          .get()
+          .timeout(const Duration(seconds: 8));
+    }
+
+    return snapshot.docs.map((doc) {
+      final data = doc.data();
+      final parsed = WorkoutSession.fromMap(
+        data,
+        fallbackId: doc.id,
+        defaultSynced: true,
+      );
+      final serverTs = data['serverUpdatedAt'];
+      if (serverTs is Timestamp) {
+        return parsed.copyWith(updatedAtUtc: serverTs.toDate().toUtc());
+      }
+      return parsed;
+    }).toList();
+  }
+
+  /// Faz merge bidirecional por `id` + timestamp do servidor sem jamais sobrescrever treinos offline
+  static Future<SessionList> syncAndLoadHistory({String? uid}) async {
     final resolvedUid = uid ?? _currentUid;
     final localSessions = await loadLocalHistory(uid: resolvedUid);
     final user = FirebaseAuth.instance.currentUser;
@@ -131,84 +240,33 @@ class WorkoutHistoryService {
 
     final deletedIds = await _loadDeletedIds(resolvedUid);
 
-    // Tenta concluir exclusões que ficaram pendentes enquanto estava offline
     if (deletedIds.isNotEmpty) {
       for (final id in deletedIds.toList()) {
         unawaited(_deleteFromCloud(id, resolvedUid));
       }
     }
 
-    List<WorkoutSession> cloudSessions;
+    SessionList cloudSessions;
     try {
-      final snapshot = await FirebaseFirestore.instance
-          .collection('workout_history')
-          .where('userUid', isEqualTo: resolvedUid)
-          .get()
-          .timeout(const Duration(seconds: 8));
-
-      cloudSessions = snapshot.docs
-          .map(
-            (doc) => WorkoutSession.fromMap(
-              doc.data(),
-              fallbackId: doc.id,
-              defaultSynced: true,
-            ),
-          )
-          .toList();
+      cloudSessions = await _fetchCloudSessions(resolvedUid);
     } catch (e) {
       debugPrint('Usando histórico local (nuvem indisponível): $e');
       return localSessions;
     }
 
-    final Map<String, WorkoutSession> mergedById = {};
-    final Map<String, String> legacyKeyToId = {};
+    final result = mergeHistories(
+      localSessions: localSessions,
+      cloudSessions: cloudSessions,
+      deletedIds: deletedIds,
+    );
 
-    // 1. Indexa registros da nuvem (ignorando itens aguardando exclusão offline)
-    for (final cloud in cloudSessions) {
-      if (deletedIds.contains(cloud.id)) continue;
-      mergedById[cloud.id] = cloud;
-      legacyKeyToId[cloud.legacyDedupeKey] = cloud.id;
-    }
+    await _saveLocalHistory(result.mergedSessions, uid: resolvedUid);
 
-    final List<WorkoutSession> pendingUploads = [];
-
-    // 2. Mescla registros locais sem perder nenhum treino offline
-    for (final local in localSessions) {
-      if (deletedIds.contains(local.id)) continue;
-
-      // Deduplicação automática de registros legados antes de existir UUID
-      String targetId = local.id;
-      if (local.isLegacyLocalId &&
-          legacyKeyToId.containsKey(local.legacyDedupeKey)) {
-        targetId = legacyKeyToId[local.legacyDedupeKey]!;
-      }
-
-      final existing = mergedById[targetId];
-      if (existing == null) {
-        // Existe só localmente (ex.: feito offline): mantém e envia para a nuvem
-        final normalized = local.isLegacyLocalId
-            ? local.copyWith(id: generateUuidV4(), isSynced: false)
-            : local;
-        mergedById[normalized.id] = normalized;
-        pendingUploads.add(normalized);
-      } else if (local.updatedAtUtc.isAfter(existing.updatedAtUtc)) {
-        // Versão local é mais recente: vence o conflito e atualiza a nuvem
-        final updated = local.copyWith(id: existing.id, isSynced: false);
-        mergedById[existing.id] = updated;
-        pendingUploads.add(updated);
-      }
-    }
-
-    final mergedList = mergedById.values.toList()
-      ..sort((a, b) => b.dateUtc.compareTo(a.dateUtc));
-
-    await _saveLocalHistory(mergedList, uid: resolvedUid);
-
-    for (final pending in pendingUploads) {
+    for (final pending in result.pendingUploads) {
       unawaited(_pushSessionToCloud(pending));
     }
 
-    return mergedList;
+    return result.mergedSessions;
   }
 
   /// Remove imediatamente do local e agenda exclusão na nuvem sem travar a UI
@@ -260,7 +318,7 @@ class WorkoutHistoryService {
   }
 
   /// Busca as últimas cargas/reps de um exercício usando o modelo tipado
-  static Future<List<SetLog>?> findLastSetsForExercise(
+  static Future<SetLogList?> findLastSetsForExercise(
     String exerciseName, {
     String? uid,
   }) async {

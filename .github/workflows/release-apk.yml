@@ -53,7 +53,7 @@ jobs:
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
         run: |
-          if [ -z "$KEYSTORE_BASE64" ] \vert{}\vert{} [ -z "$KEYSTORE_PASSWORD" ] || [ -z "$KEY_PASSWORD" ] \vert{}\vert{} [ -z "$KEY_ALIAS" ]; then
+          if [ -z "$KEYSTORE_BASE64" ] || [ -z "$KEYSTORE_PASSWORD" ] || [ -z "$KEY_PASSWORD" ] || [ -z "$KEY_ALIAS" ]; then
             echo "Erro: configure KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_PASSWORD e KEY_ALIAS nos Secrets do repositório."
             exit 1
           fi
@@ -74,7 +74,7 @@ jobs:
           {
             echo "### Verificação de integridade (SHA-256)"
             echo '```text'
-            echo "${SHA256}${APK_NAME}"
+            echo "${SHA256}  ${APK_NAME}"
             echo '```'
             echo ""
           } > release-checksum.md

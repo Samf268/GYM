@@ -51,7 +51,7 @@ class DefaultFirebaseOptions {
 
   static const FirebaseOptions android = FirebaseOptions(
     apiKey: 'AIzaSyDPwuPiPar-3zD3VjbuYuZgEug351NJH30',
-    appId: '1:46312439935:android:73b8991f85201c17a37f4a',
+    appId: '1:46312439935:android:cc1c52bff7e2724da37f4a',
     messagingSenderId: '46312439935',
     projectId: 'gymtracker-3c18e',
     storageBucket: 'gymtracker-3c18e.firebasestorage.app',

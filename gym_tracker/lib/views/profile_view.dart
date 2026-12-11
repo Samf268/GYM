@@ -948,7 +948,7 @@ class _ProfileViewState extends State<ProfileView> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                'Esta ação é permanente e irreversível. Serão apagados seu perfil, plano semanal, todo o histórico no Firestore, fotos corporais criptografadas e a chave AES-256 deste aparelho.',
+                'Esta ação é permanente e irreversível. Serão apagados seu perfil, plano semanal, todo o histórico no Firestore, fotos corporais criptografadas e a chave AES-256 deste aparelho. Observação: textos ou fotos já enviados anteriormente à API do Google Gemini não podem ser apagados retroativamente pelo app.',
                 style: GymText.subhead(c).copyWith(color: c.textPrimary),
               ),
               const SizedBox(height: 12),

@@ -89,11 +89,15 @@ class _MuscleAccumulator {
 }
 
 class WorkoutAnalyticsService {
-  /// Fórmula de Epley para estimativa de 1RM (1 repetição máxima)
+  /// Estimativa de 1RM: Epley até 10 reps e Brzycki (teto em 15 reps) para evitar superestimativa
   static double estimateOneRepMax(double weight, int reps) {
     if (weight <= 0 || reps <= 0) return 0.0;
     if (reps == 1) return weight;
-    return weight * (1.0 + (reps / 30.0));
+    if (reps <= 10) {
+      return weight * (1.0 + (reps / 30.0));
+    }
+    final int cappedReps = reps > 15 ? 15 : reps;
+    return weight * (36.0 / (37.0 - cappedReps));
   }
 
   /// Normaliza uma data local para a segunda-feira daquela semana em UTC (imune a horário de verão)

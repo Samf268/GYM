@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
@@ -23,12 +25,19 @@ class GeminiConfig {
   /// Tarefas complexas e visão: plano semanal, leitura de ficha e foto de máquina
   static const String smartModel = 'gemini-3.8-flash';
 
+  /// Fallback automático caso um modelo seja aposentado (HTTP 404)
+  static const Map<String, String> modelFallbacks = {
+    smartModel: fastModel,
+    fastModel: smartModel,
+  };
+
   static const String _secureKeyName = 'gemini_api_key_secure';
   static const String _legacyPrefsKey = 'apiKey';
 }
 
 class GeminiClient {
   static const FlutterSecureStorage _secureStorage = FlutterSecureStorage();
+  static const Set<int> _retryableStatusCodes = {429, 500, 502, 503, 504};
 
   /// Lê a chave do armazenamento seguro e migra automaticamente a antiga do SharedPreferences
   static Future<String> getApiKey() async {
@@ -41,7 +50,6 @@ class GeminiClient {
       debugPrint('Aviso ao ler chave Gemini do secure storage: $e');
     }
 
-    // Migração única da chave antiga em SharedPreferences
     final prefs = await SharedPreferences.getInstance();
     final legacyKey = (prefs.getString(GeminiConfig._legacyPrefsKey) ?? '').trim();
     if (legacyKey.isNotEmpty) {
@@ -80,40 +88,41 @@ class GeminiClient {
     await prefs.remove(GeminiConfig._legacyPrefsKey);
   }
 
-  /// Executa chamada generateContent via header x-goog-api-key (nunca na URL)
-  static Future<String> generateContent({
-    required String model,
-    required List<GeminiJson> parts,
-    String? systemInstruction,
-    bool expectJson = false,
-    GeminiThinkingLevel? thinkingLevel,
-    Duration timeout = const Duration(seconds: 25),
-  }) async {
-    final apiKey = await getApiKey();
-    if (apiKey.isEmpty) {
-      throw Exception(
-        'Chave da API Gemini não configurada. Adicione sua chave na aba Perfil.',
-      );
-    }
-
-    // Protege contra HTTP 400: gemini-3.8-flash não aceita MINIMAL
-    GeminiThinkingLevel resolvedThinking = thinkingLevel ??
+  static GeminiThinkingLevel _resolveThinking(
+    String model,
+    GeminiThinkingLevel? requested,
+  ) {
+    GeminiThinkingLevel resolved = requested ??
         (model == GeminiConfig.fastModel
             ? GeminiThinkingLevel.minimal
             : GeminiThinkingLevel.low);
+    // Protege contra HTTP 400: gemini-3.8-flash não aceita MINIMAL
     if (model == GeminiConfig.smartModel &&
-        resolvedThinking == GeminiThinkingLevel.minimal) {
-      resolvedThinking = GeminiThinkingLevel.low;
+        resolved == GeminiThinkingLevel.minimal) {
+      resolved = GeminiThinkingLevel.low;
     }
+    return resolved;
+  }
 
+  static GeminiJson _buildRequestBody({
+    required String model,
+    required List<GeminiJson> parts,
+    String? systemInstruction,
+    required bool expectJson,
+    GeminiJson? responseSchema,
+    GeminiThinkingLevel? thinkingLevel,
+  }) {
+    final resolvedThinking = _resolveThinking(model, thinkingLevel);
     final GeminiJson generationConfig = {
-      if (expectJson) 'responseMimeType': 'application/json',
+      if (expectJson || responseSchema != null)
+        'responseMimeType': 'application/json',
+      if (responseSchema != null) 'responseSchema': responseSchema,
       'thinkingConfig': {
         'thinkingLevel': resolvedThinking.apiValue,
       },
     };
 
-    final GeminiJson body = {
+    return {
       if (systemInstruction != null && systemInstruction.trim().isNotEmpty)
         'systemInstruction': {
           'parts': [
@@ -128,30 +137,136 @@ class GeminiClient {
       ],
       'generationConfig': generationConfig,
     };
+  }
 
-    final uri = Uri.https(
-      'generativelanguage.googleapis.com',
-      '/v1beta/models/$model:generateContent',
-    );
-
-    final response = await http
-        .post(
-          uri,
-          headers: {
-            'Content-Type': 'application/json',
-            'x-goog-api-key': apiKey,
-          },
-          body: jsonEncode(body),
-        )
-        .timeout(timeout);
-
-    if (response.statusCode != 200) {
-      throw Exception(_parseApiError(response.statusCode, response.body));
+  /// Executa chamada generateContent via header x-goog-api-key com retry de rede (429/5xx) e fallback 404
+  static Future<String> generateContent({
+    required String model,
+    required List<GeminiJson> parts,
+    String? systemInstruction,
+    bool expectJson = false,
+    GeminiJson? responseSchema,
+    GeminiThinkingLevel? thinkingLevel,
+    Duration timeout = const Duration(seconds: 25),
+    int maxNetworkRetries = 2,
+  }) async {
+    final apiKey = await getApiKey();
+    if (apiKey.isEmpty) {
+      throw Exception(
+        'Chave da API Gemini não configurada. Adicione sua chave na aba Perfil.',
+      );
     }
 
-    final decoded = jsonDecode(response.body);
-    if (decoded is! Map) {
-      throw Exception('Resposta inválida da API Gemini.');
+    String activeModel = model;
+    bool usedFallbackModel = false;
+
+    for (int attempt = 0; attempt <= maxNetworkRetries; attempt++) {
+      final body = _buildRequestBody(
+        model: activeModel,
+        parts: parts,
+        systemInstruction: systemInstruction,
+        expectJson: expectJson,
+        responseSchema: responseSchema,
+        thinkingLevel: thinkingLevel,
+      );
+
+      final uri = Uri.https(
+        'generativelanguage.googleapis.com',
+        '/v1beta/models/$activeModel:generateContent',
+      );
+
+      try {
+        final response = await http
+            .post(
+              uri,
+              headers: {
+                'Content-Type': 'application/json',
+                'x-goog-api-key': apiKey,
+              },
+              body: jsonEncode(body),
+            )
+            .timeout(timeout);
+
+        if (response.statusCode == 200) {
+          final decoded = jsonDecode(response.body);
+          if (decoded is! Map) {
+            throw Exception('Resposta inválida da API Gemini.');
+          }
+          return extractTextFromResponse(
+            GeminiJson.from(decoded),
+            expectJson: expectJson || responseSchema != null,
+          );
+        }
+
+        // Se o modelo configurado foi aposentado (404), tenta fallback uma vez
+        if (response.statusCode == 404 && !usedFallbackModel) {
+          final fallback = GeminiConfig.modelFallbacks[activeModel];
+          if (fallback != null && fallback != activeModel) {
+            debugPrint(
+              'Modelo $activeModel indisponível (404); alternando para $fallback.',
+            );
+            activeModel = fallback;
+            usedFallbackModel = true;
+            continue;
+          }
+        }
+
+        if (_retryableStatusCodes.contains(response.statusCode) &&
+            attempt < maxNetworkRetries) {
+          final retryAfterSec =
+              int.tryParse(response.headers['retry-after'] ?? '');
+          final delayMs = retryAfterSec != null && retryAfterSec > 0
+              ? (retryAfterSec.clamp(1, 5) * 1000)
+              : (1000 * (attempt + 1));
+          await Future.delayed(Duration(milliseconds: delayMs));
+          continue;
+        }
+
+        throw Exception(_parseApiError(response.statusCode, response.body));
+      } on TimeoutException {
+        if (attempt < maxNetworkRetries) {
+          await Future.delayed(Duration(milliseconds: 900 * (attempt + 1)));
+          continue;
+        }
+        throw Exception(
+          'A API Gemini demorou para responder. Verifique sua conexão e tente novamente.',
+        );
+      } on SocketException {
+        if (attempt < maxNetworkRetries) {
+          await Future.delayed(Duration(milliseconds: 900 * (attempt + 1)));
+          continue;
+        }
+        throw Exception(
+          'Sem conexão com a internet para consultar a API Gemini.',
+        );
+      } on http.ClientException {
+        if (attempt < maxNetworkRetries) {
+          await Future.delayed(Duration(milliseconds: 900 * (attempt + 1)));
+          continue;
+        }
+        throw Exception(
+          'Falha temporária de rede ao conectar à API Gemini.',
+        );
+      }
+    }
+
+    throw Exception('Não foi possível obter resposta da API Gemini.');
+  }
+
+  /// Extrai texto da resposta tratando promptFeedback, bloqueios de segurança e partes de thought
+  static String extractTextFromResponse(
+    GeminiJson decoded, {
+    bool expectJson = false,
+  }) {
+    final promptFeedback = decoded['promptFeedback'];
+    if (promptFeedback is Map) {
+      final blockReason = (promptFeedback['blockReason'] ?? '').toString().trim();
+      if (blockReason.isNotEmpty) {
+        throw Exception(
+          'O pedido foi bloqueado pelos filtros de segurança da IA ($blockReason). '
+          'Tente ajustar o texto ou a foto enviada.',
+        );
+      }
     }
 
     final candidates = decoded['candidates'];
@@ -160,6 +275,20 @@ class GeminiClient {
     }
 
     final firstCandidate = candidates.first;
+    if (firstCandidate is Map) {
+      final finishReason =
+          (firstCandidate['finishReason'] ?? '').toString().trim().toUpperCase();
+      if (finishReason == 'SAFETY' ||
+          finishReason == 'PROHIBITED_CONTENT' ||
+          finishReason == 'BLOCKLIST' ||
+          finishReason == 'RECITATION') {
+        throw Exception(
+          'A resposta foi interrompida pela política de segurança da IA ($finishReason). '
+          'Tente reformular o pedido.',
+        );
+      }
+    }
+
     final content = firstCandidate is Map ? firstCandidate['content'] : null;
     final responseParts = content is Map ? content['parts'] : null;
 
@@ -207,6 +336,7 @@ class GeminiClient {
     required List<GeminiJson> parts,
     String model = GeminiConfig.smartModel,
     String? systemInstruction,
+    GeminiJson? responseSchema,
     GeminiThinkingLevel? thinkingLevel,
     Duration timeout = const Duration(seconds: 30),
   }) {
@@ -215,11 +345,11 @@ class GeminiClient {
       parts: parts,
       systemInstruction: systemInstruction,
       expectJson: true,
+      responseSchema: responseSchema,
       thinkingLevel: thinkingLevel,
       timeout: timeout,
     );
   }
-
 
   /// Gera JSON e valida o schema com retry automático em caso de resposta malformada
   static Future<GeminiJson> generateValidatedJson({
@@ -229,6 +359,7 @@ class GeminiClient {
         'Retorne um objeto JSON válido seguindo exatamente o formato solicitado.',
     String model = GeminiConfig.smartModel,
     String? systemInstruction,
+    GeminiJson? responseSchema,
     GeminiThinkingLevel? thinkingLevel,
     Duration timeout = const Duration(seconds: 30),
     int maxRetries = 1,
@@ -251,6 +382,7 @@ class GeminiClient {
           parts: attemptParts,
           model: model,
           systemInstruction: systemInstruction,
+          responseSchema: responseSchema,
           thinkingLevel: thinkingLevel,
           timeout: timeout,
         );

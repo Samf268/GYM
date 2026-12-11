@@ -45,6 +45,8 @@ class RestNotificationService {
     }
   }
 
+  static bool _exactAlarmRequested = false;
+
   static Future<void> requestPermissionIfNeeded() async {
     if (kIsWeb) return;
     await initialize();
@@ -52,8 +54,17 @@ class RestNotificationService {
       final androidImpl = _plugin.resolvePlatformSpecificImplementation<
           AndroidFlutterLocalNotificationsPlugin>();
       await androidImpl?.requestNotificationsPermission();
+
+      if (!_exactAlarmRequested && androidImpl != null) {
+        _exactAlarmRequested = true;
+        final canExact =
+            await androidImpl.canScheduleExactNotifications() ?? false;
+        if (!canExact) {
+          await androidImpl.requestExactAlarmsPermission();
+        }
+      }
     } catch (e) {
-      debugPrint('Aviso ao solicitar permissão de notificação: $e');
+      debugPrint('Aviso ao solicitar permissões de notificação/alarme: $e');
     }
   }
 

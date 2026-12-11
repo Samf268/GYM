@@ -149,6 +149,13 @@ class AccountService {
       await GoogleAuthService.signOut(clearSessionCache: false);
     } catch (_) {}
 
+    try {
+      await FirebaseFirestore.instance.terminate();
+      await FirebaseFirestore.instance.clearPersistence();
+    } catch (e) {
+      debugPrint('Aviso ao limpar cache persistente do Firestore: $e');
+    }
+
     return true;
   }
 
