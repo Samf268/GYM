@@ -1,3 +1,7 @@
+import 'package:share_plus/share_plus.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:flutter/foundation.dart';
+import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
@@ -87,8 +91,18 @@ class _ProfileViewState extends State<ProfileView> {
 
   static const List<ChangelogEntry> _changelog = [
     {
-      'version': 'v1.4.3',
+      'version': 'v1.4.4',
       'tag': 'Atual',
+      'items': [
+        'PRs automáticos, 1RM estimado (Epley), gráfico de progressão por exercício, volume semanal por grupo muscular e streak semanal.',
+        'Coach IA enriquecido com seu histórico recente e PRs + validação e retry automático de JSON.',
+        'Calculadora de anilhas por lado e guia interativo de RPE/RIR no Progresso e no Treino Ativo.',
+        'Exportação real de arquivo .csv pelo compartilhamento nativo do Android.',
+      ],
+    },
+    {
+      'version': 'v1.4.3',
+      'tag': 'Engenharia & CI',
       'items': [
         'Versão dinâmica via PackageInfo e suíte de testes unitários no CI.',
         'Catálogo de exercícios unificado em fonte única para evitar divergências.',
@@ -800,78 +814,38 @@ class _ProfileViewState extends State<ProfileView> {
       }
 
       final csv = buffer.toString();
+
+      if (!kIsWeb) {
+        final dir = await getTemporaryDirectory();
+        final now = DateTime.now();
+        final stamp =
+            '${now.year}${now.month.toString().padLeft(2, '0')}${now.day.toString().padLeft(2, '0')}';
+        final file = File('${dir.path}/gymtracker_historico_$stamp.csv');
+        await file.writeAsString(csv, flush: true);
+
+        await Share.shareXFiles(
+          [XFile(file.path, mimeType: 'text/csv')],
+          subject: 'Histórico de treinos - GymTracker',
+          text: 'Exportação CSV do meu histórico no GymTracker.',
+        );
+        return;
+      }
+
       await Clipboard.setData(ClipboardData(text: csv));
-
       if (!mounted) return;
-      final c = context.gym;
-
-      showDialog(
-        context: context,
-        builder: (dialogContext) => AlertDialog(
-          backgroundColor: c.surfacePrimary,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(22),
-            side: BorderSide(color: c.borderSubtle),
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: const Text(
+            'CSV copiado para a área de transferência (modo Web).',
           ),
-          title: Row(
-            children: [
-              Icon(LucideIcons.download, color: c.accent, size: 22),
-              const SizedBox(width: 10),
-              Expanded(
-                child:
-                    Text('Dados exportados (CSV)', style: GymText.headline(c)),
-              ),
-            ],
-          ),
-          content: SizedBox(
-            width: 520,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'O CSV já foi copiado para a área de transferência. Cole no Excel, Google Sheets ou em um arquivo .csv:',
-                  style: GymText.footnote(c).copyWith(height: 1.4),
-                ),
-                const SizedBox(height: 12),
-                Container(
-                  constraints: const BoxConstraints(maxHeight: 200),
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: c.bgCanvas,
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: c.borderSubtle),
-                  ),
-                  child: SingleChildScrollView(
-                    child: SelectableText(
-                      csv,
-                      style: GymTheme.tabular(
-                        TextStyle(
-                            color: c.textPrimary, fontSize: 12, height: 1.4),
-                      ),
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(dialogContext),
-              child: Text(
-                'Fechar',
-                style: TextStyle(color: c.accent, fontWeight: FontWeight.w700),
-              ),
-            ),
-          ],
+          backgroundColor: context.gym.signalSuccess,
         ),
       );
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Erro ao gerar CSV: $e'),
+            content: Text('Erro ao exportar CSV: $e'),
             backgroundColor: context.gym.signalDestructive,
           ),
         );

@@ -15,6 +15,7 @@ import '../services/health_service.dart';
 import '../services/workout_history_service.dart';
 import '../models/workout.dart';
 import '../theme/gym_theme.dart';
+import '../widgets/training_tools_sheet.dart';
 import '../data/exercise_catalog.dart';
 import '../widgets/animated_gym_icon.dart';
 import '../widgets/exercise_media_preview.dart';
@@ -327,6 +328,14 @@ class _ActiveWorkoutViewState extends State<ActiveWorkoutView> {
         ),
         actionsPadding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
         actions: [
+            IconButton(
+              tooltip: 'Calculadora de anilhas e RPE/RIR',
+              onPressed: () {
+                HapticFeedback.selectionClick();
+                TrainingToolsSheet.show(context);
+              },
+              icon: Icon(Icons.calculate_rounded, color: c.accent, size: 22),
+            ),
           Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [

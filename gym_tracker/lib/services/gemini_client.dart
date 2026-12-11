@@ -220,6 +220,70 @@ class GeminiClient {
     );
   }
 
+
+  /// Gera JSON e valida o schema com retry automático em caso de resposta malformada
+  static Future<GeminiJson> generateValidatedJson({
+    required List<GeminiJson> parts,
+    required bool Function(GeminiJson data) validator,
+    String schemaHint =
+        'Retorne um objeto JSON válido seguindo exatamente o formato solicitado.',
+    String model = GeminiConfig.smartModel,
+    String? systemInstruction,
+    GeminiThinkingLevel? thinkingLevel,
+    Duration timeout = const Duration(seconds: 30),
+    int maxRetries = 1,
+  }) async {
+    Object? lastError;
+
+    for (int attempt = 0; attempt <= maxRetries; attempt++) {
+      final List<GeminiJson> attemptParts = attempt == 0
+          ? parts
+          : [
+              ...parts,
+              {
+                'text':
+                    'ATENÇÃO: A resposta anterior não obedeceu ao JSON esperado. $schemaHint Responda SOMENTE com JSON válido.',
+              },
+            ];
+
+      try {
+        final raw = await generateJson(
+          parts: attemptParts,
+          model: model,
+          systemInstruction: systemInstruction,
+          thinkingLevel: thinkingLevel,
+          timeout: timeout,
+        );
+
+        final cleaned = stripCodeFences(raw);
+        final int start = cleaned.indexOf('{');
+        final int end = cleaned.lastIndexOf('}');
+        final String candidate = (start != -1 && end != -1 && end > start)
+            ? cleaned.substring(start, end + 1)
+            : cleaned;
+
+        final decoded = jsonDecode(candidate);
+        if (decoded is Map) {
+          final map = GeminiJson.from(decoded);
+          if (validator(map)) {
+            return map;
+          }
+          lastError = Exception('JSON fora do esquema esperado pela aplicação.');
+        } else {
+          lastError = Exception('A IA não retornou um objeto JSON.');
+        }
+      } catch (e) {
+        lastError = e;
+        debugPrint('Tentativa ${attempt + 1} de JSON estruturado falhou: $e');
+      }
+    }
+
+    throw Exception(
+      lastError?.toString().replaceAll('Exception: ', '') ??
+          'Não foi possível obter uma resposta válida da IA.',
+    );
+  }
+
   static String stripCodeFences(String raw) {
     var cleaned = raw.trim();
     cleaned = cleaned.replaceFirst(RegExp(r'^```(?:json)?\s*', multiLine: false), '');

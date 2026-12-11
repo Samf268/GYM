@@ -1,19 +1,12 @@
+import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'gemini_client.dart';
+import 'workout_analytics_service.dart';
+import 'workout_history_service.dart';
 
 class AiWorkoutService {
   static final Map<String, List<String>> _alternativesCache = {};
-
-  static String _extractJsonObject(String raw) {
-    final cleaned = GeminiClient.stripCodeFences(raw);
-    final int start = cleaned.indexOf('{');
-    final int end = cleaned.lastIndexOf('}');
-    if (start != -1 && end != -1 && end > start) {
-      return cleaned.substring(start, end + 1);
-    }
-    return cleaned;
-  }
 
   static Future<String> generateWorkout(String prompt) async {
     final prefs = await SharedPreferences.getInstance();
@@ -21,15 +14,26 @@ class AiWorkoutService {
     final weight = prefs.getString('userWeight') ?? 'Não informado';
     final goal = prefs.getString('userGoal') ?? 'Hipertrofia';
 
+    final history = await WorkoutHistoryService.loadLocalHistory();
+    final historyContext = WorkoutAnalyticsService.buildAiContextSummary(
+      history,
+      maxRecentSessions: 4,
+      maxPrs: 6,
+    );
+
     final enrichedPrompt = '''
 Atue como um personal trainer especialista em musculação.
-O usuário tem as seguintes características:
+Perfil do usuário:
 - Idade: $age anos
 - Peso: $weight kg
 - Objetivo: $goal
 
+Contexto real do histórico e cargas do usuário:
+$historyContext
+
 Pedido do usuário: $prompt
 
+Use as cargas de referência (PRs) quando sugerir exercícios já praticados e evite sobrecarregar grupos musculares treinados recentemente se não for pedido explicitamente.
 Retorne o treino ESTRITAMENTE em formato JSON válido, em Português do Brasil, com a estrutura abaixo e mais nada:
 {
   "name": "Nome do Treino (ex: Treino A - Peito)",
@@ -44,16 +48,19 @@ Retorne o treino ESTRITAMENTE em formato JSON válido, em Português do Brasil, 
 }
 ''';
 
-    final raw = await GeminiClient.generateJson(
+    final validated = await GeminiClient.generateValidatedJson(
       model: GeminiConfig.smartModel,
       thinkingLevel: GeminiThinkingLevel.low,
       parts: [
         {'text': enrichedPrompt},
       ],
+      validator: (data) =>
+          data['exercises'] is List && (data['exercises'] as List).isNotEmpty,
+      schemaHint: 'O JSON deve conter "name" (string) e "exercises" (lista não vazia).',
       timeout: const Duration(seconds: 30),
     );
 
-    return _extractJsonObject(raw);
+    return jsonEncode(validated);
   }
 
   static Future<String> analyzeWorkoutImage(String base64Image) async {
@@ -67,7 +74,7 @@ Extraia todos os exercícios listados em Português do Brasil.
 
 REGRAS DE INFERÊNCIA:
 - Se a imagem indicar séries e repetições (ex: 3x12), use esses valores.
-- Se a imagem NÃO indicar séries/repetições, infira valores adequados para um usuário de nível $experience com foco em$goal.
+- Se a imagem NÃO indicar séries/repetições, infira valores adequados para um usuário de nível $experience com foco em $goal.
 - Se não houver carga (kg) indicada, defina "load": 0.
 
 Retorne ESTRITAMENTE em formato JSON válido:
@@ -84,7 +91,7 @@ Retorne ESTRITAMENTE em formato JSON válido:
 }
 ''';
 
-    final raw = await GeminiClient.generateJson(
+    final validated = await GeminiClient.generateValidatedJson(
       model: GeminiConfig.smartModel,
       thinkingLevel: GeminiThinkingLevel.low,
       parts: [
@@ -96,10 +103,13 @@ Retorne ESTRITAMENTE em formato JSON válido:
           },
         },
       ],
+      validator: (data) =>
+          data['exercises'] is List && (data['exercises'] as List).isNotEmpty,
+      schemaHint: 'O JSON deve conter "name" e "exercises" com os exercícios lidos.',
       timeout: const Duration(seconds: 35),
     );
 
-    return _extractJsonObject(raw);
+    return jsonEncode(validated);
   }
 
   static Future<String> explainExercise(String exerciseName) async {
@@ -120,7 +130,7 @@ Não use formatações complexas, apenas texto limpo.
     );
   }
 
-  /// Sugere 4 exercícios substitutos equivalentes (com cache em memória para evitar chamadas repetidas)
+  /// Sugere 4 exercícios substitutos equivalentes (com cache em memória)
   static Future<List<String>> suggestExerciseAlternatives(
     String exerciseName,
   ) async {
@@ -192,7 +202,7 @@ Responda APENAS com os 4 nomes em Português do Brasil separados por ponto e ví
             if (s is Map &&
                 (s['isCompleted'] == true || s['isCompleted'] == 'true')) {
               summary.writeln(
-                '  • Série concluída: ${s['weight']} kg x${s['reps']} reps',
+                '  • Série concluída: ${s['weight']} kg x ${s['reps']} reps',
               );
             }
           }

@@ -1,6 +1,8 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gym_tracker/data/exercise_catalog.dart';
 import 'package:gym_tracker/models/workout.dart';
+import 'package:gym_tracker/widgets/training_tools_sheet.dart';
+import 'package:gym_tracker/services/workout_analytics_service.dart';
 import 'package:gym_tracker/services/ai_coach_service.dart';
 import 'package:gym_tracker/services/gemini_client.dart';
 import 'package:gym_tracker/services/update_service.dart';
@@ -93,6 +95,141 @@ void main() {
       final alts = ExerciseCatalog.getFallbackAlternatives('Supino Inclinado na Máquina');
       expect(alts.length, 4);
       expect(alts, isNot(contains('Supino Inclinado na Máquina')));
+    });
+  });
+
+  group('WorkoutAnalyticsService', () {
+    test('calcula 1RM estimado (Epley), PRs e progressão por exercício', () {
+      expect(WorkoutAnalyticsService.estimateOneRepMax(100, 1), 100.0);
+      expect(
+        WorkoutAnalyticsService.estimateOneRepMax(60, 10),
+        closeTo(80.0, 0.01),
+      );
+
+      final s1 = WorkoutSession(
+        id: 's1',
+        name: 'Peito',
+        dateUtc: DateTime.utc(2026, 12, 1, 20, 0),
+        updatedAtUtc: DateTime.utc(2026, 12, 1, 20, 0),
+        userUid: 'u1',
+        calories: 250,
+        durationMinutes: 45,
+        exercises: [
+          ExerciseLog(
+            name: 'Supino Inclinado na Máquina',
+            sets: [
+              SetLog(isCompleted: true, weight: 40, reps: 10),
+              SetLog(isCompleted: true, weight: 45, reps: 8),
+            ],
+          ),
+        ],
+      );
+      final s2 = WorkoutSession(
+        id: 's2',
+        name: 'Peito',
+        dateUtc: DateTime.utc(2026, 12, 8, 20, 0),
+        updatedAtUtc: DateTime.utc(2026, 12, 8, 20, 0),
+        userUid: 'u1',
+        calories: 280,
+        durationMinutes: 50,
+        exercises: [
+          ExerciseLog(
+            name: 'Supino Inclinado na Máquina',
+            sets: [
+              SetLog(isCompleted: true, weight: 50, reps: 10),
+            ],
+          ),
+        ],
+      );
+
+      final prs = WorkoutAnalyticsService.computeExercisePrs([s2, s1]);
+      expect(prs.length, 1);
+      expect(prs.first.maxWeight, 50.0);
+      expect(prs.first.bestEstimated1Rm, closeTo(66.67, 0.05));
+      expect(prs.first.sessionsCount, 2);
+
+      final curve = WorkoutAnalyticsService.computeExerciseProgression(
+        [s2, s1],
+        'Supino Inclinado na Máquina',
+      );
+      expect(curve.length, 2);
+      expect(curve.first.maxWeight, 45.0);
+      expect(curve.last.maxWeight, 50.0);
+    });
+
+    test('calcula streak semanal consecutiva e volume por grupo nos últimos 7 dias', () {
+      final refNow = DateTime(2026, 12, 10, 18, 0);
+      final w1 = WorkoutSession(
+        id: 'w1',
+        name: 'Peito',
+        dateUtc: DateTime(2026, 12, 9, 19, 0).toUtc(),
+        updatedAtUtc: DateTime(2026, 12, 9, 19, 0).toUtc(),
+        userUid: 'u1',
+        calories: 300,
+        durationMinutes: 50,
+        exercises: [
+          ExerciseLog(
+            name: 'Supino Vertical na Máquina',
+            sets: [SetLog(isCompleted: true, weight: 50, reps: 10)],
+          ),
+        ],
+      );
+      final w2 = WorkoutSession(
+        id: 'w2',
+        name: 'Costas',
+        dateUtc: DateTime(2026, 12, 2, 19, 0).toUtc(),
+        updatedAtUtc: DateTime(2026, 12, 2, 19, 0).toUtc(),
+        userUid: 'u1',
+        calories: 310,
+        durationMinutes: 50,
+        exercises: [
+          ExerciseLog(
+            name: 'Remada Unilateral com Halter (Serrote)',
+            sets: [SetLog(isCompleted: true, weight: 24, reps: 12)],
+          ),
+        ],
+      );
+
+      final streak = WorkoutAnalyticsService.computeWeeklyStreak(
+        [w1, w2],
+        now: refNow,
+      );
+      expect(streak.currentStreakWeeks, 2);
+      expect(streak.bestStreakWeeks, 2);
+      expect(streak.workoutsThisWeek, 1);
+
+      final groups = WorkoutAnalyticsService.computeMuscleGroupVolumeLast7Days(
+        [w1, w2],
+        now: refNow,
+      );
+      expect(groups.length, 1);
+      expect(groups.first.muscleGroup, 'Peito');
+      expect(groups.first.completedSets, 1);
+      expect(groups.first.totalVolume, 500.0);
+
+      final aiCtx = WorkoutAnalyticsService.buildAiContextSummary([w1, w2]);
+      expect(aiCtx, contains('Supino Vertical na Máquina'));
+      expect(aiCtx, contains('1RM est.'));
+    });
+  });
+
+  group('PlateCalculator', () {
+    test('calcula anilhas exatas por lado para barra olímpica e barra W', () {
+      final b1 = PlateCalculator.calculate(totalWeight: 85.0, barWeight: 20.0);
+      expect(b1.platesPerSide, [20.0, 10.0, 2.5]);
+      expect(b1.achievedWeight, 85.0);
+      expect(b1.remainderWeight, 0.0);
+
+      final b2 = PlateCalculator.calculate(totalWeight: 32.5, barWeight: 10.0);
+      expect(b2.platesPerSide, [10.0, 1.25]);
+      expect(b2.achievedWeight, 32.5);
+      expect(b2.remainderWeight, 0.0);
+    });
+
+    test('retorna barra vazia quando carga alvo for menor ou igual à barra', () {
+      final b = PlateCalculator.calculate(totalWeight: 15.0, barWeight: 20.0);
+      expect(b.platesPerSide, isEmpty);
+      expect(b.achievedWeight, 20.0);
     });
   });
 }

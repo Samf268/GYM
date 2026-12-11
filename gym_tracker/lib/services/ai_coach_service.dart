@@ -6,6 +6,8 @@ import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'encrypted_photo_service.dart';
 import 'gemini_client.dart';
+import 'workout_analytics_service.dart';
+import 'workout_history_service.dart';
 
 typedef CoachMap = Map<String, dynamic>;
 
@@ -99,16 +101,6 @@ class AiCoachService {
     return BmiResult(value: bmi, category: category);
   }
 
-  static String _extractJsonObject(String raw) {
-    final cleaned = GeminiClient.stripCodeFences(raw);
-    final int start = cleaned.indexOf('{');
-    final int end = cleaned.lastIndexOf('}');
-    if (start != -1 && end != -1 && end > start) {
-      return cleaned.substring(start, end + 1);
-    }
-    return cleaned;
-  }
-
   /// Verifica se o usuário já possui exercícios cadastrados antes de sobrescrever a semana
   static Future<bool> hasExistingWorkoutPlan() async {
     final prefs = await SharedPreferences.getInstance();
@@ -180,7 +172,7 @@ class AiCoachService {
     return true;
   }
 
-  /// Gera o plano semanal completo considerando IMC, nível de atividade, dias de treino e fotos opcionais
+  /// Gera o plano semanal considerando IMC, nível de atividade, dias, histórico/PRs e fotos opcionais
   static Future<WeeklyPlanResult> generateWeeklyWorkoutPlan({
     required String age,
     required String weightKg,
@@ -203,13 +195,20 @@ class AiCoachService {
       photos = await EncryptedPhotoService.loadDecryptedPhotos();
     }
 
+    final history = await WorkoutHistoryService.loadLocalHistory();
+    final historyContext = WorkoutAnalyticsService.buildAiContextSummary(
+      history,
+      maxRecentSessions: 5,
+      maxPrs: 8,
+    );
+
     final String bmiText = bmi != null
         ? '${bmi.value.toStringAsFixed(1)} (${bmi.category})'
         : 'Não informado';
 
     final String photoNote = photos.isNotEmpty
         ? 'O usuário anexou ${photos.length} foto(s) física(s) opcional(is). Analise postura geral, composição corporal aparente e grupos musculares que merecem maior equilíbrio, mantendo linguagem respeitosa, técnica e motivadora.'
-        : 'Nenhuma foto física foi anexada; baseie-se apenas nas métricas informadas.';
+        : 'Nenhuma foto física foi anexada; baseie-se nas métricas e no histórico informados.';
 
     final String prompt = '''
 Você é um treinador de musculação especialista em periodização e hipertrofia.
@@ -223,11 +222,15 @@ Crie um plano de treino semanal completo e personalizado em Português do Brasil
 - Dias em que vai à academia (${trainingDays.length} dias/semana): ${trainingDays.join(', ')}
 - $photoNote
 
+Contexto real do histórico e PRs do usuário:
+$historyContext
+
 Regras obrigatórias:
 1. Gere exercícios SOMENTE para os dias selecionados (${trainingDays.join(', ')}). Para todos os outros dias da semana, retorne lista vazia [].
-2. Escolha a divisão de treino ideal para ${trainingDays.length} dias (ex: 1-2 dias Full Body; 3 dias Full Body ou ABC; 4 dias Superior/Inferior ou ABCD; 5 dias ABCDE ou PPL+UL; 6 dias PPL 2x).
-3. Se o nível for "Sedentário", reduza o volume inicial (4 a 5 exercícios por dia, 3 séries, descanso 60-90s, foco em máquinas guiadas seguras). Se for mais ativo, ajuste volume e intensidade adequadamente.
-4. Responda EXCLUSIVAMENTE com um JSON válido no formato exato abaixo, sem texto fora do JSON:
+2. Escolha a divisão de treino ideal para ${trainingDays.length} dias (ex: 1-2 dias Full Body; 3 dias Full Body ou ABC; 4 dias Superior/Inferior ou ABCD; 5 dias ABCDE com 1 grupo principal por dia; 6 dias PPL 2x).
+3. Se houver PRs no histórico para algum exercício escolhido, sugira em "load" uma carga inicial coerente com a força atual do usuário; caso contrário, use "0".
+4. Se o nível for "Sedentário", reduza o volume inicial (4 a 5 exercícios por dia, 3 séries, descanso 60-90s, foco em máquinas guiadas seguras).
+5. Responda EXCLUSIVAMENTE com um JSON válido no formato exato abaixo, sem texto fora do JSON:
 {
   "coachSummary": "Resumo curto (2-3 frases) explicando a divisão escolhida e o foco para o perfil.",
   "days": {
@@ -260,15 +263,15 @@ Regras obrigatórias:
       });
     }
 
-    final rawText = await GeminiClient.generateJson(
+    final parsed = await GeminiClient.generateValidatedJson(
       model: GeminiConfig.smartModel,
       thinkingLevel: GeminiThinkingLevel.low,
       parts: parts,
+      validator: (data) => data['days'] is Map,
+      schemaHint: 'O JSON deve conter "coachSummary" e o objeto "days" com os dias da semana.',
       timeout: const Duration(seconds: 45),
     );
 
-    final parsed =
-        CoachMap.from(jsonDecode(_extractJsonObject(rawText)) as Map);
     final daysNode = parsed['days'] is Map
         ? CoachMap.from(parsed['days'] as Map)
         : <String, dynamic>{};
@@ -384,7 +387,7 @@ Responda EXCLUSIVAMENTE com um JSON válido neste formato:
 }
 ''';
 
-    final rawText = await GeminiClient.generateJson(
+    final data = await GeminiClient.generateValidatedJson(
       model: GeminiConfig.smartModel,
       thinkingLevel: GeminiThinkingLevel.low,
       parts: [
@@ -396,10 +399,12 @@ Responda EXCLUSIVAMENTE com um JSON válido neste formato:
           },
         },
       ],
+      validator: (d) =>
+          (d['exerciseName']?.toString().trim().isNotEmpty ?? false) ||
+          (d['machineName']?.toString().trim().isNotEmpty ?? false),
+      schemaHint: 'O JSON deve conter "machineName" e "exerciseName".',
       timeout: const Duration(seconds: 25),
     );
-
-    final data = CoachMap.from(jsonDecode(_extractJsonObject(rawText)) as Map);
 
     return MachineIdentificationResult(
       machineName: data['machineName']?.toString() ?? 'Equipamento de Academia',
